@@ -15,6 +15,7 @@ import PaymentApp from './PaymentApp';
 import { updateInvoiceStatus } from "../lib/invoice_db";
 import { syncInvoices } from "../lib/sync";
 import { requestQuickbooksID } from "../actions/invoice";
+import { getMeta, setMeta } from "../lib/db";
 
 export default function Invoice({
   items = [],
@@ -62,14 +63,20 @@ export default function Invoice({
     }
   }, [invoice]);
 
+  // The customer's QuickBooks id enables the Pay button. It's saved on the
+  // phone (also by the day download), so cash/check can be taken offline.
   useEffect(() => {
-    if (invoice?.customerID) {
-      requestQuickbooksID(invoice.customerID).then((data) => {
-        if (data?.Customer?.[0]?.quickbooksID) {
-          setMyCustomer(data.Customer[0].quickbooksID);
-        }
-      });
-    }
+    if (!invoice?.customerID) return;
+    const key = `qbCustomer:${invoice.customerID}`;
+    getMeta(key).then((saved) => { if (saved) setMyCustomer(saved); }).catch(() => {});
+    if (!navigator.onLine) return;
+    requestQuickbooksID(invoice.customerID).then((data) => {
+      const id = data?.Customer?.[0]?.quickbooksID;
+      if (id) {
+        setMyCustomer(id);
+        setMeta(key, id).catch(() => {});
+      }
+    }).catch(() => {});
   }, [invoice]);
 
   // ---------------- ACTIONS ----------------

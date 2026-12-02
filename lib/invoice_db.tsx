@@ -1,4 +1,6 @@
-import { getDB }  from "./db.tsx"
+import { getDB, clearSyncedRecords } from "./db.tsx"
+import { enqueueInTx, notifyOutboxChanged } from "./outbox"
+import { stopIdForInvoice } from "./stop_db"
 
 export async function getBilling(id) {
 	try{
@@ -9,30 +11,36 @@ export async function getBilling(id) {
 		console.log("err", err)
 		return err
 	}
- 
+
 }
 
-
-
+/** Clears cached invoices, keeping any with changes not yet uploaded. */
 export async function deleteAllInvoices(){
-  return new Promise( async(resolve, reject) =>{
-    const db = await getDB()
-    const list = await db.getAll('invoices')  
-    list.map( async(item) =>{
-      await db.delete('invoices', item.id)
-    })
-    resolve() 
-  })
+  try {
+    await clearSyncedRecords('invoices')
+  } catch (err) {
+    console.error("deleteAllInvoices error:", err)
+  }
 }
 
-export async function updateInvoiceStatus(invoice, newstatus) {
+/** Change an invoice's status locally and queue it for the server. */
+export async function updateInvoiceStatus(invoiceID, newstatus) {
+	if (invoiceID === undefined || invoiceID === null) return
+	const stopID = await stopIdForInvoice(invoiceID)
 	const db = await getDB()
-	const myinvoice = await db.get('invoices', invoice )
-	if (!invoice) return
-	console.log("updating this invoice: ", invoice, newstatus)
-	const updated = { ...myinvoice, synced: false, status: newstatus }
-	await db.put('invoices', updated)
-	return 
+	const tx = db.transaction(['invoices', 'outbox'], 'readwrite')
+	const existing = await tx.objectStore('invoices').get(invoiceID)
+	const updated = { ...(existing || { id: invoiceID, invoiceID }), synced: false, status: newstatus }
+	await tx.objectStore('invoices').put(updated)
+	await enqueueInTx(tx, {
+		type: 'INVOICE_STATUS',
+		key: `invoiceStatus:${invoiceID}`,
+		recordKey: `invoices:${invoiceID}`,
+		stopID,
+		payload: { invoiceID, status: newstatus },
+	})
+	await tx.done
+	notifyOutboxChanged()
 }
 
 
@@ -45,15 +53,26 @@ export async function getInvoice(id) {
 		console.log("err", err)
 		return err
 	}
- 
+
 }
 
+/**
+ * Cache an invoice from the server. Keeps the local copy if it has a status
+ * change not yet uploaded. Returns what is stored.
+ */
 export async function createItem(item) {
 	try{
 		const db = await getDB()
-		item.invoiceID = item.id
-		item.synced = true; 
-  		return db.put('invoices', item)
+		const tx = db.transaction('invoices', 'readwrite')
+		const existing = await tx.store.get(item.id)
+		if (existing && existing.synced === false) {
+			await tx.done
+			return existing
+		}
+		const rec = { ...item, invoiceID: item.id, synced: true }
+		await tx.store.put(rec)
+		await tx.done
+		return rec
 	}catch(err){
 		console.log(err)
 	}
@@ -69,6 +88,5 @@ export const markInvoiceAsSynced = async( id ) => {
   const item = await db.get('invoices', id)
   if (!item) return
   item.synced = true
-  await db.put('invoices', item) 
-} 
-
+  await db.put('invoices', item)
+}

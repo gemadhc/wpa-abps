@@ -1,4 +1,5 @@
-import { getDB }  from "./db.tsx"
+import { getDB, clearSyncedRecords } from "./db.tsx"
+import { enqueueInTx, notifyOutboxChanged } from "./outbox"
 
 export async function getReport(id) {
 	try{
@@ -9,48 +10,66 @@ export async function getReport(id) {
 		console.log("err", err)
 		return err
 	}
- 
+
 }
 
+/**
+ * Save a test report locally and queue it for the server.
+ * (Previously a report that wasn't cached yet was silently not saved.)
+ */
 export async function updateReport(updates){
+	const reportID = Number(updates.reportID)
+	if (!reportID) {
+		console.error("updateReport: missing reportID", updates)
+		return
+	}
 	const db = await getDB()
-  console.log("updating this report: ", updates, updates.reportID)
-	const myitem = await db.get('reports', updates.reportID )
-	if (!myitem) return
-	const updated = { ...updates, synced: false }
-	await db.put('reports', updated)
-  return; 
-}	
+	const tx = db.transaction(['reports', 'outbox'], 'readwrite')
+	const existing = await tx.objectStore('reports').get(reportID)
+	const updated = { ...(existing || {}), ...updates, reportID, synced: false }
+	await tx.objectStore('reports').put(updated)
+	await enqueueInTx(tx, {
+		type: 'REPORT_SAVE',
+		key: `report:${reportID}`,
+		recordKey: `reports:${reportID}`,
+		stopID: updates.stopID,
+		payload: { reportID, data: updates },
+	})
+	await tx.done
+	notifyOutboxChanged()
+}
 
 
+/**
+ * Cache a report from the server. Keeps the local copy if it has changes
+ * not yet uploaded. Returns what is stored.
+ */
 export async function createItem(item, reportID) {
 	try{
+		const id = Number(reportID)
 		const db = await getDB()
-		item.reportID  = Number( reportID) ; 
-		item.synced = true ; 
-  	return await db.put('reports', item)	
+		const tx = db.transaction('reports', 'readwrite')
+		const existing = await tx.store.get(id)
+		if (existing && existing.synced === false) {
+			await tx.done
+			return existing
+		}
+		const rec = { ...item, reportID: id, synced: true }
+		await tx.store.put(rec)
+		await tx.done
+		return rec
 	}catch(err){
 		console.log(err)
 	}
 }
 
-/*read documentation to clean list */
+/** Clears cached reports, keeping any with changes not yet uploaded. */
 export async function deleteAllReports(){
-  return new Promise( async(resolve, reject) =>{
-    try{
-      const db = await getDB()
-      const list = await db.getAll('reports')  
-      list.map( async(item) =>{
-        await db.delete('reports', item.id )
-        
-      })
-      resolve() 
-
-    }catch(err){
-      console.log("This is the error: ", err)
-    }
-    
-  })
+  try {
+    await clearSyncedRecords('reports')
+  } catch (err) {
+    console.error("deleteAllReports error:", err)
+  }
 }
 
 export const getUnsyncedReports = async () => {
@@ -64,5 +83,5 @@ export const  markReportAsSynced = async(id) => {
   const item = await db.get('reports', id)
   if (!item) return
   item.synced = true
-  await db.put('reports', item) 
-} 
+  await db.put('reports', item)
+}

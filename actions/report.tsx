@@ -1,19 +1,13 @@
 import { getToken as getAuthToken } from './session.js'; // helper to get JWT
+import { authFetch } from '../lib/auth';
 const server = process.env.SERVER;
 const office = process.env.OFFICE;
 
 /**
  * Generic fetch wrapper to include JWT
  */
-const fetchWithJWT = (url, options = {}) => {
-  const token = getAuthToken();
-  const headers = {
-    'Content-Type': 'application/json',
-    ...(options.headers || {}),
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-  return fetch(url, { ...options, headers });
-};
+// login token + automatic renewal (lib/auth.tsx)
+const fetchWithJWT = (url, options = {}) => authFetch(url, options);
 
 // ---- API endpoints ---- //
 const readReportFetch = (id) => fetchWithJWT(`${office}/report?` + new URLSearchParams({ id }));

@@ -1,3 +1,5 @@
+import { authFetch, storeTokens, getRefreshToken } from '../lib/auth';
+
 const server = process.env.SERVER;
 const office = process.env.OFFICE;
 
@@ -5,41 +7,22 @@ const office = process.env.OFFICE;
 export const getToken = () => localStorage.getItem('jwtToken');
 
 // Fetch wrappers with JWT
+// (authFetch adds the login token and renews it when needed - lib/auth.tsx)
 const request = (id) =>
-  fetch(`${server}/session/addresses?` + new URLSearchParams({ id }), {
-    method: "GET",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${getToken()}`
-    }
-  });
+  authFetch(`${server}/session/addresses?` + new URLSearchParams({ id }), { method: "GET" });
 
 const requestGau = ()=> 
-  fetch(`${server}/session/gauge`, {
-    method: "GET",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${getToken()}`
-    }
-  });
+  authFetch(`${server}/session/gauge`, { method: "GET" });
 
 const updateDefault = (newDefault) =>
-  fetch(`${server}/session/addresses`, {
+  authFetch(`${server}/session/addresses`, {
     method: "PUT",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${getToken()}`
-    },
     body: JSON.stringify({ newDefault })
   });
 
 const create = (obj) =>
-  fetch(`${server}/session/addresses`, {
+  authFetch(`${server}/session/addresses`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${getToken()}`
-    },
     body: JSON.stringify({ obj })
   });
 
@@ -48,21 +31,20 @@ const requestLogin = (obj) =>
   fetch(`${office}/session`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(obj)
+    // ask for a refresh token so the phone stays signed in (renewed automatically)
+    body: JSON.stringify({ ...obj, wantRefreshToken: true })
   });
 
-// Logout removes JWT from storage
+// Logout: the server revokes the refresh token so it can't be used again
 const requestLogout = () =>
-  fetch(`${office}/session`, { method: "DELETE" });
+  fetch(`${office}/session`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ refreshToken: getRefreshToken() })
+  });
 
 const requestSessionCheck = () =>
-  fetch(`${office}/session`, {
-    method: "GET",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${getToken()}`
-    }
-  });
+  authFetch(`${office}/session`, { method: "GET" });
 
 // ---- Exported Actions ---- //
 
@@ -122,8 +104,8 @@ export const login = async (credentials) => {
     const data = await response.json();
 
     if (data.success && data.token) {
-      // Store JWT in localStorage
-      localStorage.setItem('jwtToken', data.token);
+      // Store JWT (+ refresh token, when the server issues one) in localStorage
+      storeTokens(data.token, data.refreshToken);
       localStorage.setItem('user', JSON.stringify(data.user));
       return data
     } else {
@@ -142,8 +124,9 @@ export const logout = async () => {
   } catch (err) {
     console.warn("Logout request failed:", err);
   } finally {
-    // Remove JWT and user info from storage
+    // Remove tokens and user info from storage
     localStorage.removeItem('jwtToken');
+    localStorage.removeItem('refreshToken');
     localStorage.removeItem('user');
   }
 };

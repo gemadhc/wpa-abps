@@ -1,8 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
-import { format } from 'date-fns'
-import { toZonedTime } from 'date-fns-tz'
+import { useState, useEffect, useRef } from 'react'
 import { useSession } from "../../helpers/session";
 import DatePicker from "../../components/DatePicker"
 import Bins from "../../components/Bins"
@@ -10,171 +8,96 @@ import ListSorted from "./ListSorted"
 import WaterLoader from "../../components/WaterLoader"
 import { requestDispatch, requestBins } from "../../actions/dispatch"
 
-
-import { createStop } from "../../lib/stop_db"
+import { createStop, getStops, getStopsForDate } from "../../lib/stop_db"
 import {DateProvider, useDate} from "@/contexts/DateContext"
-import { deleteAllStops } from "@/lib/stop_db"
-import {monitorMemory } from "@/lib/db"
+import { getMeta, setMeta } from "@/lib/db"
+import { downloadDay, getOfflineReady, DownloadProgress } from "@/lib/download"
 
-/*requestors*/
-import { requestServices } from "@/actions/stop";
-import { requestBilling, requestInvoice, requestItems } from "@/actions/invoice";
-import { requestReport } from "@/actions/report";
-import { requestAssembly } from "@/actions/assembly";
-
-
-/*Loaders*/
-import { getBilling, createItem, deleteAllBilling } from "@/lib/billing_db";
-import { createItem as createInvoice, getInvoice, deleteAllInvoices } from "@/lib/invoice_db";
-import { createItem as createService, getServices, getAllServices, deleteAllServices } from "@/lib/services_db";
-import { createItem as createAssemblyItem, getAssembly, deleteAllAssemblies } from "@/lib/assemblies_db";
-import { getLineItems, addLineItems, deleteAllLineItems } from "@/lib/lineitem_db";
-import { createItem as createReport, getReport, deleteAllReports } from "@/lib/reports_db";
-
+// Stop list for a day.
+// 1. Shows the stops saved on this phone for the date right away.
+// 2. Refreshes from the server when there's signal.
+// 3. Saves every stop's data on the phone ("download the day") with progress,
+//    so the whole day works offline. Old days are cleaned up automatically
+//    (lib/download.tsx); nothing waiting to upload is ever removed.
 export default function Home({ onSelectStop}) {
-  const pacificTimeZone = 'America/Los_Angeles'
-  const [list, setList] = useState([])
-  const [services, setServices] = useState([])
-  const [bins, setBins] = useState([])
+  const [list, setList] = useState<any[]>([])
+  const [bins, setBins] = useState<any[]>([])
   const [completed, setCompleted] = useState(0)
   const [loading, setLoading] = useState(false)
   const { date, setDate, resetToToday } = useDate();
-  const [servicesLoaded, setServicesLoaded] = useState(false)
-
-  // Initialize with Pacific time date
-  const initialPacificDate = toZonedTime(new Date(), pacificTimeZone)
+  const [showingSaved, setShowingSaved] = useState(false) // list came from this phone, not the server
+  const [download, setDownload] = useState<DownloadProgress | null>(null)
+  const [readyCount, setReadyCount] = useState(0)
   const [myDate, setMyDate] = useState( date )
   const {session} = useSession()
+  const requestSeq = useRef(0) // ignore results from an older date pick
 
-const loadBilling = async (invoiceID) => {
-  const cached = await getBilling(invoiceID);
-  if (cached) return cached;
+  // stops completed on this phone but not uploaded yet still show as completed
+  const withLocalStatus = async (stops: any[]) => {
+    const unsynced = new Map(
+      (await getStops()).filter((s) => s.synced === false).map((s) => [String(s.stopID), s])
+    )
+    return stops.map((s) => unsynced.has(String(s.stopID)) ? { ...s, status: unsynced.get(String(s.stopID)).status } : s)
+  }
 
-  if (!navigator.onLine) return;
+  const countReady = async (stops: any[], forDate: string) => {
+    const ready = await getOfflineReady()
+    setReadyCount(stops.filter((s) => ready[String(s.stopID)]?.date === forDate).length)
+  }
 
-  const dt = await requestBilling(invoiceID);
-  dt.invoiceID = invoiceID;
-  createItem(dt);
-
-  return dt;
-};
-
-const loadInvoice = async (invoiceID) => {
-  const cached = await getInvoice(invoiceID);
-  if (cached) return cached;
-
-  if (!navigator.onLine) return;
-
-  const data = await requestInvoice(invoiceID);
-  createInvoice(data);
-
-  return data;
-};
-
-const loadServices = async (stopID) => {
-  const cached = await getAllServices(stopID);
-  if (cached) return cached;
-  if (!navigator.onLine) return;
-  const data = await requestServices(stopID);
-  createService(data, stopID);
-  return data;
-};
-
-const loadItems = async (invoiceID) => {
-  const cached = await getLineItems(invoiceID);
-  if (cached) return cached;
-  if (!navigator.onLine) return;
-  const data = await requestItems(invoiceID);
-  addLineItems(data, invoiceID);
-  return data;
-};
-
-const loadReport = async (reportID) => {
-  const cached = await getReport(reportID);
-  if (cached) return cached;
-  if (!navigator.onLine) return;
-  const report = await requestReport(reportID);
-  const obj = { ...report };
-  createReport(obj, reportID);
-  return report;
-};
-
-const loadDevice = async (assemblyID) => {
-  const cached = await getAssembly(assemblyID);
-  if (cached) return cached;
-  if (!navigator.onLine) return;
-  const device = await requestAssembly(assemblyID);
-  const obj = { ...device };
-  createAssemblyItem(obj, assemblyID);
-  return device;
-};
-
-  const clearAll = async () =>{
-    return new Promise(async (resolve, rejec) =>{
-      try{
-        await deleteAllBilling(); 
-        await deleteAllServices(); 
-        await deleteAllAssemblies(); 
-        await deleteAllInvoices(); 
-        await deleteAllLineItems(); 
-        await deleteAllReports(); 
-        await deleteAllStops(); 
-        resolve()
-      }catch(err){
-        resolve()
-      }
+  const startDownload = (forDate: string, stops: any[]) => {
+    if (!stops.length || !navigator.onLine) return
+    downloadDay(forDate, stops, (p) => {
+      setDownload(p)
+      if (!p.running) countReady(stops, forDate)
     })
   }
 
-  // Function to  stops and bins for a given date
+  // Load stops and bins for a date
   const handleDateChange = async (isoDate: string) => {
-    if(isoDate != myDate){
-      console.log("clearing out all the data")
-      await clearAll(); 
-    }
     const dateToUse = isoDate || myDate
+    const seq = ++requestSeq.current
     setDate(dateToUse)
     setMyDate(dateToUse)
-    setLoading(true)
-    const stopsData = await requestDispatch(dateToUse)
-    setList(stopsData)
-    const binsData = await requestBins(dateToUse)
-    setBins(binsData)
-    setLoading(false);
+    setDownload(null)
+
+    // 1. what this phone has, immediately
+    const saved = await getStopsForDate(dateToUse)
+    const savedBins = (await getMeta(`bins:${dateToUse}`)) || []
+    if (seq !== requestSeq.current) return
+    setList(saved)
+    setBins(savedBins)
+    setShowingSaved(saved.length > 0)
+    countReady(saved, dateToUse)
+    setLoading(saved.length === 0)
+
+    // 2. refresh from the server
+    try {
+      const stopsData = await withLocalStatus(await requestDispatch(dateToUse))
+      if (seq !== requestSeq.current) return
+      setList(stopsData)
+      setShowingSaved(false)
+      try {
+        const binsData = await requestBins(dateToUse)
+        if (seq === requestSeq.current) setBins(binsData)
+        setMeta(`bins:${dateToUse}`, binsData)
+      } catch {
+        // keep the saved bins
+      }
+      // 3. save the whole day for offline use
+      for (const stop of stopsData) await createStop(stop, dateToUse)
+      countReady(stopsData, dateToUse)
+      startDownload(dateToUse, stopsData)
+    } catch (err) {
+      // no connection / server unreachable: keep showing what this phone has
+      console.warn("Showing saved stops for", dateToUse, err)
+      if (seq === requestSeq.current) setShowingSaved(true)
+    } finally {
+      if (seq === requestSeq.current) setLoading(false);
+    }
   }
-
-  const loadSecondLayer = async()=>{
-    let serv_list = await getAllServices(); 
-    serv_list.map((item) =>{
-      item.list.map((item2) =>{
-        loadDevice(item2.assemblyID); 
-        loadReport(item2.testReportID);  
-      })
-    })
-  }
-
-
-useEffect(() => {
-  const run = async () => {
-    const promises = list.flatMap((item) => [
-      loadBilling(item.invoiceID),
-      loadInvoice(item.invoiceID),
-      loadItems(item.invoiceID),
-      loadServices(item.stopID),
-    ]);
-
-    await Promise.all(promises);
-
-    loadSecondLayer();
-  };
-
-  if (list?.length) {
-    run();
-  }
-}, [list]);
 
   useEffect(()=>{
-      list.map( (item) => createStop(item) )
       let total_completed = list.reduce(
           (count, item) => count + (item.status === "COMPLETED" ? 1 : 0),
           0
@@ -182,11 +105,11 @@ useEffect(() => {
       setCompleted(total_completed);
     }, [list])
 
-  // Load current day's stops on initial render
+  // Load current day's stops on initial render.
+  // (This used to also clear all local data on every open, which deleted
+  // reports and changes that hadn't uploaded yet.)
   useEffect(() => {
     handleDateChange(myDate)
-    const clean = async () => { await clearAll() }
-    clean()
   }, [])
 
   return (
@@ -204,6 +127,47 @@ useEffect(() => {
             {completed}/{list.length}
           </div>
         </div>
+
+        {showingSaved && !loading && (
+          <div className="border-b border-amber-300 bg-amber-50 px-4 py-2 text-center text-xs font-medium text-amber-800">
+            No connection - showing stops saved on this phone
+          </div>
+        )}
+
+        {list.length > 0 && (
+          download?.running ? (
+            <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-900">
+              <div className="flex justify-between font-medium">
+                <span>Saving stops for offline use…</span>
+                <span>{download.done + download.failed} of {download.total}</span>
+              </div>
+              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-sky-100">
+                <div
+                  className="h-full rounded-full bg-sky-600 transition-all"
+                  style={{ width: `${Math.round(((download.done + download.failed) / Math.max(1, download.total)) * 100)}%` }}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className={`flex items-center justify-between border-b px-4 py-2 text-xs font-medium ${
+              readyCount >= list.length ? 'border-green-200 bg-green-50 text-green-800' : 'border-amber-200 bg-amber-50 text-amber-800'
+            }`}>
+              <span>
+                {readyCount >= list.length
+                  ? `All ${list.length} stops ready offline`
+                  : `${readyCount} of ${list.length} stops ready offline`}
+              </span>
+              {readyCount < list.length && (
+                <button
+                  onClick={() => startDownload(myDate, list)}
+                  className="rounded-md bg-amber-600 px-2 py-1 text-white"
+                >
+                  {download?.failed ? 'Retry' : 'Download'}
+                </button>
+              )}
+            </div>
+          )
+        )}
 
         {/* BINS COMPONENT */}
         <div className="border-b border-gray-200">

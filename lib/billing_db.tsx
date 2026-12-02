@@ -1,4 +1,4 @@
-import { getDB }  from "./db.tsx"
+import { getDB, clearSyncedRecords } from "./db.tsx"
 
 export async function getBilling(id) {
 	try{
@@ -9,14 +9,14 @@ export async function getBilling(id) {
 		console.log("err", err)
 		return err
 	}
- 
+
 }
 
+// Billing details are read-only in the field app, so the cache can always be refreshed.
 export async function createItem(item) {
 	try{
 		const db = await getDB()
-		item.synced = true; 
-  		return db.put('billing_details', item)
+  		return db.put('billing_details', { ...item, synced: true })
 	}catch(err){
 		console.log(err)
 	}
@@ -24,13 +24,9 @@ export async function createItem(item) {
 
 
 export async function deleteAllBilling(){
-  return new Promise( async(resolve, reject) =>{
-    const db = await getDB()
-    const list = await db.getAll('billing_details')  
-    list.map( async(item) =>{
-      	await db.delete('billing_details', item.invoiceID)
-    })
-    resolve() 
-  })
+  try {
+    await clearSyncedRecords('billing_details')
+  } catch (err) {
+    console.error("deleteAllBilling error:", err)
+  }
 }
-

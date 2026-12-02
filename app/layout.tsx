@@ -5,6 +5,8 @@ import Footer from "../components/Footer"
 import Header from "../components/Header"
 import {DateProvider, useDate} from "@/contexts/DateContext"
 import { ViewProvider } from '@/contexts/ViewContext';
+import SyncManager from "../components/SyncManager";
+import UpdatePrompt from "../components/UpdatePrompt";
 
 
 function LayoutContent({ children }) {
@@ -35,6 +37,11 @@ export default function RootLayout({ children }) {
       <head>
         <link rel="stylesheet" href="https://use.typekit.net/esh7blp.css" />
         <link rel="stylesheet" href="https://use.typekit.net/bgo3voa.css" />
+        {/* home-screen install (iPhone uses these instead of the manifest icons) */}
+        <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+        <meta name="theme-color" content="#0f172a" />
+        <meta name="apple-mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-title" content="Backflow Reports" />
       </head>
 
       <body className ="no-scrollbar h-screen overflow-y-clipped">
@@ -44,6 +51,11 @@ export default function RootLayout({ children }) {
            <LayoutContent>
               {children}
             </LayoutContent>
+            {/* uploads changes saved offline, in order; shows what's waiting */}
+            <SyncManager />
+            {/* "new version available" - updates never take over mid-stop */}
+            <UpdatePrompt />
+
           </ViewProvider>
           </DateProvider>
         </SessionProvider>

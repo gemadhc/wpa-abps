@@ -1,4 +1,5 @@
-import { getDB }  from "./db.tsx"
+import { getDB, clearSyncedRecords } from "./db.tsx"
+import { enqueueInTx, notifyOutboxChanged } from "./outbox"
 
 export async function getServices(id) {
 	try{
@@ -20,22 +21,20 @@ export async function getAllServices(){
   		}else{
   			return items
   		}
-  		
+
 	}catch(err){
 		console.log("err", err)
 		return err
 	}
 }
 
+/** Clears cached services, keeping any with changes not yet uploaded. */
 export async function deleteAllServices(){
-  return new Promise( async(resolve, reject) =>{
-    const db = await getDB()
-    const list = await db.getAll('services')  
-    list.map( async(item) =>{
-      await db.delete('services', item.stopID)
-    })
-    resolve() 
-  })
+  try {
+    await clearSyncedRecords('services')
+  } catch (err) {
+    console.error("deleteAllServices error:", err)
+  }
 }
 
 
@@ -45,20 +44,23 @@ export async function updateService(updates){
 	if (!myitem) return
 	const updated = { ...updates, synced: false }
 	await db.put('services', updated)
-}	
+}
 
+/**
+ * Show an edited serial number / location in the stop's assembly list.
+ * Display only: the assembly and report saves carry the real data, so this
+ * no longer marks the services as unsynced (the old sync then re-sent every
+ * service on the stop as "not ready").
+ */
 export async function updateServiceAssembly(updates) {
-	console.log("updates to make: ", updates);
-	//updates.stopID = 62983; 
 	const db = await getDB();
-	const myitem = await db.get("services", updates.stopID);
+	const tx = db.transaction('services', 'readwrite')
+	const myitem = await tx.store.get(updates.stopID);
 
-	if (!myitem || !Array.isArray(myitem.list)) return;
+	if (!myitem || !Array.isArray(myitem.list)) { await tx.done; return; }
 
 	let found = false;
-
 	const updatedList = myitem.list.map(item => {
-		//console.log("is this the list? ", item.testReportID, updates.reportID, item, updates)
 		if (item.testReportID === updates.reportID) {
 			found = true;
 			return {
@@ -73,97 +75,89 @@ export async function updateServiceAssembly(updates) {
 
 	if (!found) {
 		console.warn("No matching reportID found:", updates.reportID);
+		await tx.done
 		return;
 	}
 
-	const updated = {
-		...myitem,
-		list: updatedList,
-		synced: false,
-	};
-	//console.log("updated service: ", updated)
-	await db.put("services", updated);
+	await tx.store.put({ ...myitem, list: updatedList });
+	await tx.done
 }
+
+/**
+ * Cache a stop's services from the server. Keeps the local list if it has
+ * ready/not-ready changes not yet uploaded. Returns what is stored.
+ */
 export async function createItem(list, stopID) {
 	try{
 		const db = await getDB()
-		let obj = {};
-		obj.stopID = stopID; 
-		obj.list = list; 
-		obj.synced = true; 
-  	return db.put('services', obj); 
-  		
+		const tx = db.transaction('services', 'readwrite')
+		const existing = await tx.store.get(stopID)
+		if (existing && existing.synced === false) {
+			await tx.done
+			return existing
+		}
+		const rec = { stopID, list, synced: true }
+		await tx.store.put(rec)
+		await tx.done
+		return rec
 	}catch(err){
 		console.log(err)
 	}
 }
 
-export async function markAll(stopID, isReady, reason){
-	return new Promise(async(resolve, reject) =>{
-		const db = await getDB();
-		const myitem = await db.get("services", Number(stopID) );
-		const updatedList = myitem.list.map( item => {
-				return {
-					...item,
-					reason: reason,
-					ready: isReady
-				};
-		});
-		const updated = {
-			...myitem,
-			list: updatedList,
-			synced: false,
-		};
+// Set ready / not ready on some services of a stop, locally + queued.
+async function setReadiness(stopID, isReady, reason, onlyServiceID?) {
+	const key = Number(stopID)
+	const db = await getDB()
+	const tx = db.transaction(['services', 'outbox'], 'readwrite')
+	const myitem = await tx.objectStore('services').get(key)
+	if (!myitem || !Array.isArray(myitem.list)) {
+		await tx.done
+		console.warn("No cached services for stop", stopID)
+		return
+	}
 
-		await db.put("services", updated);
-		resolve(); 
-
+	const changed = []
+	const updatedList = myitem.list.map((item) => {
+		if (onlyServiceID !== undefined && item.serviceID !== onlyServiceID) return item
+		changed.push(item.serviceID)
+		return { ...item, reason, ready: isReady }
 	})
+	if (changed.length === 0) {
+		await tx.done
+		console.warn("No matching service found:", onlyServiceID)
+		return
+	}
+
+	await tx.objectStore('services').put({ ...myitem, list: updatedList, synced: false })
+	for (const serviceID of changed) {
+		await enqueueInTx(tx, {
+			type: 'SERVICE_STATUS',
+			key: `service:${serviceID}`,
+			recordKey: `services:${key}`,
+			stopID: key,
+			payload: { stopID: key, serviceID, ready: isReady, reason },
+		})
+	}
+	await tx.done
+	notifyOutboxChanged()
+}
+
+export async function markAll(stopID, isReady, reason){
+	try {
+		await setReadiness(stopID, isReady, reason)
+	} catch (err) {
+		console.error("markAll error:", err)
+	}
 }
 
 
 export async function serviceNotReady( stopID, serviceID, reason, isReady){
-	return new Promise( async(resolve, reject) =>{
-		try{
-			//console.log("updating as ready/notready", stopID, serviceID, reason, isReady)
-			const db = await getDB();
-			const myitem = await db.get("services", Number(stopID) );
-			//console.log("myitem: ", myitem)
-			if (!myitem || !Array.isArray(myitem.list)) return;
-			let found = false;
-			const updatedList = myitem.list.map(item => {
-				//console.log("comparing: ", item, serviceID, typeof(item.serviceID), typeof(serviceID) )
-				if (item.serviceID === serviceID) {
-					//console.log("It was found!")
-					found = true;
-					return {
-						...item,
-						reason: reason,
-						ready: isReady
-					};
-				}
-				return item;
-			});
-
-			if (!found) {
-				console.warn("No matching reportID found:", updates.reportID);
-				resolve(); 
-			}
-			const updated = {
-				...myitem,
-				list: updatedList,
-				synced: false,
-			};
-
-			//console.log("updated service: ", updated)
-			await db.put("services", updated);
-			resolve()
-		}catch(err){
-			console.log("Err: ", err)
-			resolve()
-		}
-	})
-	
+	try {
+		await setReadiness(stopID, isReady, reason, serviceID)
+	} catch (err) {
+		console.error("serviceNotReady error:", err)
+	}
 }
 
 
@@ -178,5 +172,5 @@ export const markServiceAsSynced = async(id) => {
   const item = await db.get('services', id)
   if (!item) return
   item.synced = true
-  await db.put('services', item) 
-} 
+  await db.put('services', item)
+}

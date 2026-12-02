@@ -1,8 +1,10 @@
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { updateStatus } from "../actions/invoice";
+import { updateInvoiceStatus } from "../lib/invoice_db";
+import { runSync } from "../lib/sync";
+import { classifyCharge, keepKeyForRetry } from "../helpers/payments";
 import {
   createToken,
   createCharge,
@@ -51,6 +53,24 @@ export default function PaymentApp({
   const [cashAmount, setCashAmount] = useState(amount);
   const [checkNumber, setCheckNumber] = useState('');
   const [feedback, setFeedback] = useState({ message: '', type: '' });
+  const [isOnline, setIsOnline] = useState(true);
+  const [savedOffline, setSavedOffline] = useState(false); // paid while offline, waiting to upload
+  // One key per card payment attempt, kept across retries until the outcome
+  // is known, so a retry after a dropped connection can't charge twice.
+  const chargeKeyRef = useRef<string | null>(null);
+  // set once Intuit approved a charge: this screen never charges again
+  const chargedRef = useRef(false);
+
+  useEffect(() => {
+    const update = () => setIsOnline(navigator.onLine);
+    update();
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    return () => {
+      window.removeEventListener('online', update);
+      window.removeEventListener('offline', update);
+    };
+  }, []);
 
   const inputClass = "peer w-full h-14 rounded-xl border border-gray-300 px-3 pt-5 pb-2 text-base focus:ring-2 focus:ring-green-600 outline-none"
   const labelClass =  `absolute left-3 top-2 text-xs text-gray-500 transition-all peer-placeholder-shown:top-4 peer-placeholder-shown:text-sm
@@ -110,10 +130,17 @@ export default function PaymentApp({
   // ---------------- CORE HELPERS ----------------
 
   const finishSuccess = async () => {
+    // Saved on the phone and queued: can't fail after the money was taken
+    // (a failed "mark paid" request used to invite a second charge).
+    await updateInvoiceStatus(invoiceID, "PAID");
+    const offline = !navigator.onLine;
+    setSavedOffline(offline);
     setPaid(true);
-    setFeedback({ message: 'Payment complete', type: 'success' });
-
-    await updateStatus(invoiceID, "PAID");
+    setFeedback({
+      message: offline ? 'Payment saved on this phone — uploads when online' : 'Payment complete',
+      type: 'success',
+    });
+    runSync(); // upload now if there's signal
     reload();
 
     setTimeout(() => {
@@ -145,26 +172,67 @@ export default function PaymentApp({
       return setFeedback({ message: 'Fill all fields', type: 'error' });
     }
 
+    if (chargedRef.current) {
+      // the money was already taken; only finishing the bookkeeping is left
+      try { await finishSuccess(); } catch {}
+      return;
+    }
+
+    if (!navigator.onLine) {
+      setIsProcessing(false);
+      return setFeedback({ message: 'Card payments need a connection. Cash and check can be recorded offline.', type: 'error' });
+    }
+
     setFeedback({ message: 'Processing card...', type: 'info' });
 
-    const tokenRes = await createToken(cardData);
+    let tokenRes;
+    try {
+      tokenRes = await createToken(cardData);
+    } catch {
+      setIsProcessing(false);
+      return setFeedback({ message: "Couldn't reach the card processor. Check the connection and try again.", type: 'error' });
+    }
     if (!tokenRes?.value) {
       setIsProcessing(false);
       return setFeedback({ message: 'Invalid card', type: 'error' });
     }
 
-    const charge = await createCharge({
-      currency: 'USD',
-      amount,
-      token: tokenRes.value,
-    });
+    if (!chargeKeyRef.current) chargeKeyRef.current = crypto.randomUUID();
 
-    if (['DECLINED', 'CANCELLED'].includes(charge.status)) {
+    let charge;
+    try {
+      charge = await createCharge({ currency: 'USD', amount, token: tokenRes.value }, chargeKeyRef.current);
+    } catch (err: any) {
+      setIsProcessing(false);
+      if (!keepKeyForRetry({ answered: err?.answered !== false })) chargeKeyRef.current = null;
+      return setFeedback(
+        err?.answered === false
+          ? { message: "We couldn't confirm the charge (connection problem). Tap Pay again — the card won't be charged twice.", type: 'error' }
+          : { message: `Card not charged: ${err?.message || 'payment failed'}`, type: 'error' }
+      );
+    }
+
+    const outcome = classifyCharge(charge);
+    if (!keepKeyForRetry({ answered: true, outcome })) chargeKeyRef.current = null;
+
+    if (outcome === 'declined') {
       setIsProcessing(false);
       return setFeedback({ message: 'Card declined', type: 'error' });
     }
+    if (outcome === 'unconfirmed') {
+      // Never mark PAID unless Intuit approved the money.
+      setIsProcessing(false);
+      return setFeedback({ message: `The payment wasn't confirmed (status: ${charge?.status || 'unknown'}). Tap Pay again to check — the card won't be charged twice.`, type: 'error' });
+    }
 
-    await finishSuccess();
+    chargedRef.current = true;
+    try {
+      await finishSuccess();
+    } catch (err) {
+      console.error("Charge approved but saving PAID failed:", err);
+      setIsProcessing(false);
+      setFeedback({ message: 'The card WAS charged. Saving the paid status failed — tap Pay to retry saving (no new charge).', type: 'error' });
+    }
   });
 
   const handleChange = (e) =>{
@@ -213,8 +281,11 @@ export default function PaymentApp({
       {/* SUCCESS OVERLAY */}
       <AnimatePresence>
         {paid && (
-          <motion.div className="absolute inset-0 bg-white flex items-center justify-center z-50">
+          <motion.div className="absolute inset-0 bg-white flex flex-col items-center justify-center gap-2 z-50 px-6 text-center">
             <div className="text-xl font-bold text-green-700">Paid</div>
+            {savedOffline && (
+              <div className="text-sm text-amber-700">Saved on this phone — uploads when online</div>
+            )}
           </motion.div>
         )}
       </AnimatePresence>
@@ -251,6 +322,12 @@ export default function PaymentApp({
               : 'bg-blue-50 text-blue-700'
           }`}>
             {feedback.message}
+          </div>
+        )}
+
+        {paymentType === 'CARD' && !isOnline && (
+          <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+            No connection — card payments need signal. Cash and check can be recorded now and upload later.
           </div>
         )}
 
@@ -395,14 +472,18 @@ export default function PaymentApp({
               ? handleCashPayment
               : handleCheckPayment
           }
-          disabled={isProcessing}
+          disabled={isProcessing || (paymentType === 'CARD' && !isOnline)}
           className={`w-full py-4 rounded-xl text-lg font-semibold text-white transition
-            ${isProcessing
+            ${isProcessing || (paymentType === 'CARD' && !isOnline)
               ? 'bg-gray-400 pointer-events-none'
               : 'bg-green-700 active:scale-95'}
           `}
         >
-          {isProcessing ? 'Processing...' : `Pay $${amount}`}
+          {isProcessing
+            ? 'Processing...'
+            : paymentType === 'CARD' && !isOnline
+              ? 'Card needs a connection'
+              : `Pay $${amount}`}
         </button>
       </div>
     </div>

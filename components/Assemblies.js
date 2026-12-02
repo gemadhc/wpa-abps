@@ -243,7 +243,20 @@ export default function Assemblies({
     <div className="space-y-3 p-0 w-full no-scrollbar">
 
       {/* ASSEMBLY CARDS */}
-      {sortedList.map((assembly, ind) => (
+      {sortedList.map((assembly, ind) => assembly.pending ? (
+
+        // Added on this phone; it gets a report once it's created on the server
+        <div
+          key={`pending-${assembly.assemblyID}`}
+          className="rounded-xl border border-dashed border-amber-400 bg-amber-50 p-4 shadow-sm"
+        >
+          <p className="font-semibold text-gray-900">New assembly</p>
+          <p className="text-sm text-amber-800">
+            Waiting to upload — the test report opens once it's created.
+          </p>
+        </div>
+
+      ) : (
 
         <div
           key={ind}
@@ -326,10 +339,10 @@ export default function Assemblies({
         </div>
       ))}
 
-      {/* ADD ASSEMBLY */}
+      {/* ADD ASSEMBLY (works offline too: it's queued and created when the phone reconnects) */}
 
       {
-        isOnline && (
+        (
           <button
             onClick={handleAddAssembly}
             className="
@@ -342,7 +355,7 @@ export default function Assemblies({
           >
             <PlusCircle className="w-5 h-5" />
 
-            Add Assembly
+            Add Assembly{!isOnline && " (uploads when online)"}
           </button>
         )
       }

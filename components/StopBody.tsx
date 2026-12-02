@@ -20,7 +20,7 @@ import { updateStop } from "../lib/stop_db";
 import { getBilling, createItem } from "../lib/billing_db";
 import { createItem as createInvoice, getInvoice } from "../lib/invoice_db";
 import { createItem as createService, getServices } from "../lib/services_db";
-import { createItem as createAssemblyItem, getAssembly } from "../lib/assemblies_db";
+import { createItem as createAssemblyItem, getAssembly, getPendingAssemblies } from "../lib/assemblies_db";
 import { getLineItems, addLineItems } from "../lib/lineitem_db";
 import { createItem as createReport, getReport } from "../lib/reports_db";
 
@@ -35,7 +35,7 @@ export default function StopBody({ item, stopID, reloadList, navigateToReport}) 
   const [myBilling, setMyBilling] = useState(null);
   const [myInvoice, setMyInvoice] = useState(null);
   const [myLines, setMyLines] = useState([]);
-  const [services, setServices] = useState([]);
+  const [services, setServices] = useState<any[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [loadingItems, setLoadingItems] = useState(false);
@@ -54,56 +54,70 @@ export default function StopBody({ item, stopID, reloadList, navigateToReport}) 
     setMyBilling(cached);
     if (cached) return cached;
     if (!navigator.onLine) return;
-    let bill = await requestBilling(item.invoiceID)
-    bill.invoiceID =  item.invoiceID
-    setMyBilling(bill);
-    createItem(bill);
-    return bill; 
+    try {
+      let bill = await requestBilling(item.invoiceID)
+      bill.invoiceID =  item.invoiceID
+      setMyBilling(bill);
+      createItem(bill);
+      return bill;
+    } catch (err) {
+      console.warn("Billing details unavailable:", err);
+    }
   };
 
  const loadInvoice = async () => {
   const cached = await getInvoice(item.invoiceID);
   setMyInvoice(cached);
 
-  if (cached) return cached;
-  if (!navigator.onLine) return;
+  // refresh from the server unless a local status change is still waiting to upload
+  if (!navigator.onLine || cached?.synced === false) return cached;
 
-  const data = await requestInvoice(item.invoiceID);
-  setMyInvoice(data);
-  createInvoice(data);
-
-  return data;
+  try {
+    const data = await requestInvoice(item.invoiceID);
+    const stored = await createInvoice(data); // keeps the local copy if it has unsynced changes
+    setMyInvoice(stored ?? data);
+    return stored ?? data;
+  } catch (err) {
+    console.warn("Using saved invoice:", err);
+    return cached;
+  }
 };
 
+// Show what this phone has right away, then refresh from the server.
+// A list with changes not uploaded yet (ready / not ready) is kept as is.
+// Assemblies added on this phone but not created yet are listed too.
 const loadServices = async () => {
-  const cached = await getServices(item.stopID);
-  //setServices(cached?.list || []);
-  //if (cached) return cached;
-  if (!navigator.onLine) return;
-  const data = await requestServices(item.stopID);
-  setServices(data);
-  createService(data, item.stopID);
-  return data;
+  const withPending = async (list) => [...(list || []), ...(await getPendingAssemblies(item.stopID))];
 
+  const cached = await getServices(item.stopID);
+  setServices(await withPending(cached?.list));
+  if (!navigator.onLine) return cached?.list;
+  try {
+    const data = await requestServices(item.stopID);
+    const stored = await createService(data, item.stopID);
+    setServices(await withPending(stored?.list ?? data));
+    return stored?.list ?? data;
+  } catch (err) {
+    console.warn("Using saved services:", err);
+    return cached?.list;
+  }
 };
 
 const loadItems = async () => {
   setLoadingItems(true);
-  const cached = await getLineItems(item.invoiceID);
-  setMyLines(cached?.list || []);
-  /*if (cached) {
+  try {
+    const cached = await getLineItems(item.invoiceID);
+    setMyLines(cached?.list || []);
+    if (!navigator.onLine) return cached?.list;
+    const data = await requestItems(item.invoiceID);
+    const stored = await addLineItems(data, item.invoiceID); // keeps unsynced local changes
+    setMyLines(stored?.list ?? data);
+    return stored?.list ?? data;
+  } catch (err) {
+    console.warn("Using saved line items:", err);
+  } finally {
     setLoadingItems(false);
-    return cached;
-  }*/
-  if (!navigator.onLine) {
-    setLoadingItems(false);
-    return;
   }
-  const data = await requestItems(item.invoiceID);
-  setMyLines(data);
-  addLineItems(data, item.invoiceID);
-  setLoadingItems(false);
-  return data;
 };
 
 
@@ -130,8 +144,8 @@ const loadDevice = async (assemblyID) => {
   // ---------------- BACKGROUND CACHE ----------------
   useEffect(() => {
     services.forEach((serv) => {
-      loadReport(serv.testReportID); 
-      loadDevice(serv.assemblyID);
+      loadReport(serv.testReportID).catch(() => {});
+      loadDevice(serv.assemblyID).catch(() => {});
     });
   }, [services]);
 
@@ -179,7 +193,7 @@ const loadDevice = async (assemblyID) => {
       name: 'Assemblies',
       content: (
         <Assemblies
-          list={services}
+          list={services as any} /* Assemblies.js is untyped: its `list = []` default infers never[] */
           reloadServices={loadServices}
           stopID={stopID}
           addressID={item?.addressID || null}

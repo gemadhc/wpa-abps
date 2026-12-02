@@ -1,21 +1,13 @@
 // features/actions/employee.js
 
 import { getToken as getAuthToken } from './session.js'; 
+import { authFetch } from '../lib/auth';
 const server = process.env.OFFICE;
 
 
 
-const fetchWithJWT = (url, options = {}) => {
-  const token = getAuthToken();
-
-  const headers = {
-    "Content-Type": "application/json",
-    ...(options.headers || {}),
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-
-  return fetch(url, { ...options, headers });
-};
+// login token + automatic renewal (lib/auth.tsx)
+const fetchWithJWT = (url, options = {}) => authFetch(url, options);
 
 // ---- Requests ----
 

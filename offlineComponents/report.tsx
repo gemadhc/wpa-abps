@@ -16,7 +16,8 @@ import { ReportProvider } from "@/contexts/ReportContext";
 
 export default  function ClientComponent({ reportID, deviceID, stopID,  onSelectStop }) {
 	const [initialReport, setInitialReport] = useState(null); 	
-	const [initialDevice, setInitialDevice] = useState(null); 
+	const [initialDevice, setInitialDevice] = useState(null);
+	const [unavailable, setUnavailable] = useState(false); // not on this phone and no signal
 
   const loadReport = async () => {
 
@@ -42,13 +43,19 @@ export default  function ClientComponent({ reportID, deviceID, stopID,  onSelect
   };
 
 	const getter = async ()=>{
-    Promise.all([
-      loadReport(),
-      loadDevice()
-    ]).then( ( [report, device] ) => {
+    try {
+      const [report, device] = await Promise.all([loadReport(), loadDevice()])
+      if (!report || !device) {
+        setUnavailable(true)
+        return
+      }
       setInitialReport(report);
       setInitialDevice(device);
-    })
+    } catch (err) {
+      // e.g. signal dropped mid-request
+      console.warn("Report unavailable:", err)
+      setUnavailable(true)
+    }
   }
 
 	useEffect(()=>{
@@ -71,7 +78,21 @@ export default  function ClientComponent({ reportID, deviceID, stopID,  onSelect
               onSelectStop = { onSelectStop }
             />
           </ReportProvider>
-        : 
+        : unavailable ?
+          <div className="flex flex-col items-center gap-4 px-6 pt-40 text-center">
+            <h2 className="text-lg font-semibold">This report isn't saved on this phone</h2>
+            <p className="text-sm text-slate-600">
+              Connect to the internet to open it. Next time, open the stop list while
+              online so the day's reports are saved for offline use.
+            </p>
+            <button
+              onClick={() => stopID ? onSelectStop?.(stopID) : window.location.assign('/')}
+              className="rounded-xl bg-slate-800 px-6 py-3 font-semibold text-white"
+            >
+              Back
+            </button>
+          </div>
+        :
           <div className="pt-50 text-center">
             <h2>Loading Report</h2>
             <WaterLoader />

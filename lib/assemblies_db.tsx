@@ -1,4 +1,5 @@
-import { getDB }  from "./db.tsx"
+import { getDB, clearSyncedRecords } from "./db.tsx"
+import { enqueueInTx, notifyOutboxChanged } from "./outbox"
 
 export async function getAssembly(id) {
 	try{
@@ -9,64 +10,97 @@ export async function getAssembly(id) {
 		console.log("err", err)
 		return err
 	}
- 
+
 }
 
+/**
+ * Save assembly details locally and queue them for the server.
+ * The store is keyed by `assemblyID`; report forms carry it as `assembly_id`.
+ */
 export async function updateAssembly(updates){
-  console.log("updates of assembly: ", updates )
+	const assemblyID = updates.assemblyID ?? updates.assembly_id
+	if (assemblyID === undefined || assemblyID === null) {
+		console.error("updateAssembly: missing assembly id", updates)
+		return
+	}
 	const db = await getDB()
-	const myitem = await db.get('assemblyList', updates.assembly_id )
-	if (!myitem) return
-	const updated = { ...updates, synced: false }
-	await db.put('assemblyList', updated)
-}	
+	const tx = db.transaction(['assemblyList', 'outbox'], 'readwrite')
+	const existing = await tx.objectStore('assemblyList').get(assemblyID)
+	const updated = { ...(existing || {}), ...updates, assemblyID, synced: false }
+	await tx.objectStore('assemblyList').put(updated)
+	await enqueueInTx(tx, {
+		type: 'ASSEMBLY_SAVE',
+		key: `assembly:${assemblyID}`,
+		recordKey: `assemblyList:${assemblyID}`,
+		stopID: updates.stopID,
+		payload: { assemblyID, data: updates },
+	})
+	await tx.done
+	notifyOutboxChanged()
+}
 
+/** Add a new assembly to a stop (created on the server when it syncs). */
 export async function addAssembly(addressID, stopID){
 	try{
-		console.log("adding a new assembly: ", stopID, addressID)
 		const db = await getDB()
-		let item = {}; 
-		item.assemblyID  = crypto.randomUUID()
-		item.isNew = true; 
-		item.stopID = stopID;
-		item.addressID = addressID; 
-		item.synced = false; 
-		console.log(item)
-  	return await db.put('assemblyList', item)	
-
+		const tempId = crypto.randomUUID()
+		const tx = db.transaction(['assemblyList', 'outbox'], 'readwrite')
+		await tx.objectStore('assemblyList').put({ assemblyID: tempId, isNew: true, stopID, addressID, synced: false })
+		await enqueueInTx(tx, {
+			type: 'ASSEMBLY_CREATE',
+			key: `assemblyCreate:${tempId}`,
+			recordKey: `assemblyList:${tempId}`,
+			stopID,
+			payload: { tempId, stopID, addressID },
+		})
+		await tx.done
+		notifyOutboxChanged()
+		return tempId
 	}catch(err){
 		console.log(err)
 	}
 }
 
 
+/** Assemblies added on this phone for a stop that haven't been created on the server yet. */
+export async function getPendingAssemblies(stopID) {
+	const db = await getDB()
+	const all = await db.getAll('assemblyList')
+	return all
+		.filter((a) => a.isNew && String(a.stopID) === String(stopID))
+		.map((a) => ({ assemblyID: a.assemblyID, serviceID: a.assemblyID, pending: true }))
+}
+
+/**
+ * Cache an assembly from the server. Keeps the local copy if it has changes
+ * not yet uploaded. Returns what is stored.
+ */
 export async function createItem(item, assemblyID ) {
 	try{
+		const id = Number(assemblyID)
 		const db = await getDB()
-		item.assemblyID  = Number( assemblyID )
-		item.synced = true; 
-  		return await db.put('assemblyList', item)	
+		const tx = db.transaction('assemblyList', 'readwrite')
+		const existing = await tx.store.get(id)
+		if (existing && existing.synced === false) {
+			await tx.done
+			return existing
+		}
+		const rec = { ...item, assemblyID: id, synced: true }
+		await tx.store.put(rec)
+		await tx.done
+		return rec
 	}catch(err){
 		console.log(err)
 	}
 }
 
-/*read documentation to clean list */
+/** Clears cached assemblies, keeping any with changes not yet uploaded. */
 export async function deleteAllAssemblies(){
-  return new Promise( async(resolve, reject) =>{
-    try{
-      const db = await getDB()
-      const list = await db.getAll('assemblyList')  
-      list.map( async(item) =>{
-        await db.delete('assemblyList', item?.id || item?.assemblyID)
-      })
-      resolve() 
-    }catch(err){
-      console.log("This is the error: ", err)
-      resolve()
-    }
-    
-  })
+  try {
+    await clearSyncedRecords('assemblyList')
+  } catch (err) {
+    console.error("deleteAllAssemblies error:", err)
+  }
 }
 
 export const getUnsyncedAssemblies = async () => {
@@ -80,5 +114,5 @@ export const  markAssemblyAsSynced = async(id) => {
   const item = await db.get('assemblyList', id)
   if (!item) return
   item.synced = true
-  await db.put('assemblyList', item) 
-} 
+  await db.put('assemblyList', item)
+}

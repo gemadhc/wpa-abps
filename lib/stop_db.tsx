@@ -1,5 +1,5 @@
-import { openDB, IDBPDatabase } from 'idb'
-import { getDB }  from "./db.tsx"
+import { getDB, clearSyncedRecords } from "./db.tsx"
+import { enqueueInTx, notifyOutboxChanged } from "./outbox"
 
 export interface StopOffline {
     stopID: number
@@ -23,49 +23,73 @@ export interface StopOffline {
     gate_code: string
     note: string
     action: string
+    dispatchDate?: string   // the dispatch date this stop was downloaded for
   	synced: boolean
 }
 
 export async function getStops() {
   const db = await getDB()
-  let list = db.getAll('stoplist')
-  return list
+  return db.getAll('stoplist')
 }
 
-export async function createStop(item) {
+/** Stops saved for a dispatch date - used to show the list when offline. */
+export async function getStopsForDate(date: string) {
+  const all = await getStops()
+  return all.filter((s) => s.dispatchDate === date)
+}
+
+/**
+ * Cache a stop from the server. Never overwrites a stop with unsynced local
+ * changes (e.g. completed offline, not uploaded yet). Returns what is stored.
+ */
+export async function createStop(item, dispatchDate?: string) {
 	try{
 		const db = await getDB()
-    item.synced = true; 
-  	return db.put('stoplist', item)
+    const tx = db.transaction('stoplist', 'readwrite')
+    const existing = await tx.store.get(item.stopID)
+    if (existing && existing.synced === false) {
+      if (dispatchDate && !existing.dispatchDate) {
+        existing.dispatchDate = dispatchDate
+        await tx.store.put(existing)
+      }
+      await tx.done
+      return existing
+    }
+    const rec = { ...item, synced: true, dispatchDate: dispatchDate ?? existing?.dispatchDate }
+    await tx.store.put(rec)
+    await tx.done
+    return rec
 	}catch(err){
-		return 
+		console.error("createStop error:", err)
+		return
 	}
 }
 
+/** Complete a stop locally and queue the completion for the server. */
 export async function updateStop(mystop){
 	const db = await getDB()
-	const stop = await db.get('stoplist', mystop.stopID )
-	if (!stop) return
-	const updated = { ...mystop, synced: false, status: 'COMPLETED'}
-	await db.put('stoplist', updated)
+  const tx = db.transaction(['stoplist', 'outbox'], 'readwrite')
+	const existing = await tx.objectStore('stoplist').get(mystop.stopID)
+	const updated = { ...(existing || {}), ...mystop, synced: false, status: 'COMPLETED' }
+	await tx.objectStore('stoplist').put(updated)
+  await enqueueInTx(tx, {
+    type: 'STOP_COMPLETE',
+    key: `stopComplete:${mystop.stopID}`,
+    recordKey: `stoplist:${mystop.stopID}`,
+    stopID: mystop.stopID,
+    payload: { stopID: mystop.stopID },
+  })
+  await tx.done
+  notifyOutboxChanged()
 }
 
+/** Clears cached stops, keeping any with changes not yet uploaded. */
 export async function deleteAllStops(){
-  return new Promise( async(resolve, reject) =>{
-    try{
-      const db = await getDB()
-      const stoplist = await db.getAll('stoplist')  
-      stoplist.map( async(item) =>{
-        await db.delete('stoplist', item.stopID)
-        
-      })
-      resolve() 
-    }catch(err){
-      console.log("Error: ", err)
-      resolve() 
-    }
-    
-  })
+  try {
+    await clearSyncedRecords('stoplist')
+  } catch (err) {
+    console.error("deleteAllStops error:", err)
+  }
 }
 
 export const getUnsyncedStops = async () => {
@@ -78,11 +102,11 @@ export const markStopAsSynced = async(id) => {
   const item = await db.get('stoplist', id)
   if (!item) return
   item.synced = true
-  await db.put('stoplist', item) 
-} 
+  await db.put('stoplist', item)
+}
 
-
-
-
-
-
+/** stopID for an invoice, from cached stops (tags queued changes by stop). */
+export async function stopIdForInvoice(invoiceID) {
+  const stops = await getStops()
+  return stops.find((s) => String(s.invoiceID) === String(invoiceID))?.stopID
+}

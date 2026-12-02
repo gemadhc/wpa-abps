@@ -1,24 +1,20 @@
 import { getToken as getAuthToken } from './session.js'; 
+import { authFetch } from '../lib/auth';
 
 const server = process.env.SERVER;
 const office = process.env.OFFICE;
 const quickbooks = process.env.QUICKBOOKS;
 const token_server = process.env.TOKEN_SERVER;
 
-const fetchWithJWT = (url, options = {}) => {
-  const token = getAuthToken();
+// login token + automatic renewal (lib/auth.tsx)
+const fetchWithJWT = (url, options = {}) => authFetch(url, options);
 
-  const headers = {
-    "Content-Type": "application/json",
-    ...(options.headers || {}),
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-
-  return fetch(url, { ...options, headers });
-};
+// Calls to our own API go through fetchWithJWT: the API now requires the
+// login token on /quickbooks and /backflow. (token_server is Intuit's card
+// tokenization endpoint and must NOT receive our token, so it stays plain fetch.)
 
 const items = () => 
-	fetch(`${quickbooks}/items`, {
+	fetchWithJWT(`${quickbooks}/items`, {
     	method: "GET",
     	credentials: "include"
  });
@@ -32,18 +28,20 @@ const token = (card) =>
     },
   });
 
-const charge = (chargeBodyWithToken) =>
-  fetch(`${quickbooks}/charge/create`, {
+// idempotencyKey: one per payment attempt. The API passes it to Intuit as the
+// Request-Id, so retrying the same attempt can never charge the card twice.
+const charge = (chargeBodyWithToken, idempotencyKey) =>
+  fetchWithJWT(`${quickbooks}/charge/create`, {
     method: "POST",
     body: JSON.stringify(chargeBodyWithToken),
     headers: {
       "Content-Type": "application/json",
-      "request-Id": "4546"
+      ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
     },
   });
 
 const salesReceipt = (salesBody) =>
-  fetch(`${quickbooks}/salesreceipt/create`, {
+  fetchWithJWT(`${quickbooks}/salesreceipt/create`, {
     method: "POST",
     body: JSON.stringify(salesBody),
     headers: {
@@ -52,7 +50,7 @@ const salesReceipt = (salesBody) =>
   });
   
 const sendReceipt = (id, email) =>
-  fetch(`${quickbooks}/salesreceipt/send`, {
+  fetchWithJWT(`${quickbooks}/salesreceipt/send`, {
     method: "POST",
     body: JSON.stringify({ salesID: id, email }),
     headers: {
@@ -64,7 +62,7 @@ const sendReceipt = (id, email) =>
 
 const flagAsAdded = (docNumber, quickbooksID, invoiceID, type) => {
   console.log("Flagging as added:", docNumber, quickbooksID, invoiceID, type);
-  return fetch(`${office}/invoices/inQuickbooks`, {
+  return fetchWithJWT(`${office}/invoices/inQuickbooks`, {
     method: "POST",
     body: JSON.stringify({
       docNum: docNumber,
@@ -110,9 +108,29 @@ export async function createToken(card) {
   return await res.json();
 }
 
-export async function createCharge(chargeBodyWithToken) {
-  const res = await charge(chargeBodyWithToken);
-  if (!res.ok) throw new Error("Failed to create charge");
+/**
+ * Charge a tokenized card. Throws an Error with:
+ *   err.answered = false  -> no response (connection lost / timeout): the
+ *                            charge may have happened; retry with the SAME key
+ *   err.answered = true   -> the server answered with an error: not charged
+ */
+export async function createCharge(chargeBodyWithToken, idempotencyKey) {
+  let res;
+  try {
+    res = await charge(chargeBodyWithToken, idempotencyKey);
+  } catch (err) {
+    const e = new Error("No response from the payment server");
+    e.answered = false;
+    throw e;
+  }
+  if (!res.ok) {
+    let message = "The card was not charged";
+    try { message = JSON.parse(await res.json()).message || message; } catch {}
+    const e = new Error(message);
+    e.answered = true;
+    e.status = res.status;
+    throw e;
+  }
   const data = await res.json();
   return JSON.parse(data).response;
 }

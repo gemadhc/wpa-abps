@@ -1,44 +1,44 @@
 import type { NextConfig } from "next";
-import nextPWA from "next-pwa";
+import { execSync } from "node:child_process";
+import withSerwistInit from "@serwist/next";
 
-const withPWA = nextPWA({
-  dest: "public",
-  register: true, 
-  skipWaiting:true, 
-  runtimeCaching: [
-    // 1. Next data
-    {
-      urlPattern: /_next\/data\/.*\.json/,
-      handler: 'StaleWhileRevalidate',
-      options: {
-        cacheName: 'next-data-cache',
-      },
-    },
+// -------------------------------------------------------
+// Service worker (Serwist; replaces the unmaintained next-pwa)
+// Source: app/sw.ts  ->  built to public/sw.js (generated, not committed)
+//
+// The field workflow (list -> stop -> report) all lives on "/", so caching
+// that page plus the app's code lets the app open with no signal at all.
+// -------------------------------------------------------
 
-    // 2. JS chunks (CRITICAL)
-    {
-      urlPattern: /\/_next\/static\/.*/,
-      handler: 'CacheFirst',
-      options: {
-        cacheName: 'next-static-cache',
-      },
-    },
+// Changes every deploy so the pre-cached pages are refreshed with the new code.
+const revision = (() => {
+  try {
+    return execSync("git rev-parse HEAD").toString().trim();
+  } catch {
+    return String(Date.now());
+  }
+})();
 
-    // 3. Navigation fallback
-    {
-      urlPattern: ({ request }) => request.mode === 'navigate',
-      handler: 'NetworkFirst',
-      options: {
-        cacheName: 'pages-cache',
-        plugins: [
-          {
-            handlerDidError: async () => caches.match('/'),
-          },
-        ],
-      },
-    },
-  ], 
+const withSerwist = withSerwistInit({
+  swSrc: "app/sw.ts",
+  swDest: "public/sw.js",
   disable: process.env.NODE_ENV === "development",
+  // never reload the page just because signal came back (would lose a half-filled report)
+  reloadOnOnline: false,
+  cacheOnNavigation: true,
+  // (Listing entries here replaces Serwist's automatic scan of public/, so the
+  // icons and the header font are listed explicitly.)
+  additionalPrecacheEntries: [
+    { url: "/", revision },
+    { url: "/login", revision },
+    { url: "/more", revision },
+    { url: "/~offline", revision },
+    { url: "/icon-192x192.png", revision },
+    { url: "/icon-512x512.png", revision },
+    { url: "/icon-maskable-512x512.png", revision },
+    { url: "/apple-touch-icon.png", revision },
+    { url: "/media/goudyHeap/goudyheap-webfont.woff2", revision },
+  ],
 });
 
 const nextConfig: NextConfig = {
@@ -66,4 +66,4 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
 };
 
-export default withPWA(nextConfig);
+export default withSerwist(nextConfig);
