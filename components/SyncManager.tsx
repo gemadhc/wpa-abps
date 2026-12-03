@@ -193,27 +193,47 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
  * Compact sync status for screen headers. Always visible (a green "Synced" when
  * there's nothing to do) so the tester can see the state at a glance.
  */
-export function SyncChip({ dark = true }: { dark?: boolean }) {
+export function SyncChip({ dark = true, compact = false }: { dark?: boolean; compact?: boolean }) {
   const { sync, failed, waiting, openSheet } = useSync();
 
+  const size = compact ? 'h-3.5 w-3.5' : 'h-4 w-4';
   let tone = dark ? 'bg-white/10 text-white' : 'bg-slate-100 text-slate-800';
-  let icon = <CloudCheck className="h-4 w-4" aria-hidden />;
+  let icon = <CloudCheck className={size} aria-hidden />;
   let text = 'Synced';
+  let short = '';                 // compact: only a count when something needs attention
   if (sync.authRequired) {
     tone = 'bg-amber-500 text-black';
-    icon = <LogIn className="h-4 w-4" aria-hidden />;
+    icon = <LogIn className={size} aria-hidden />;
     text = 'Sign in';
   } else if (failed.length > 0) {
     tone = 'bg-red-600 text-white';
-    icon = <AlertTriangle className="h-4 w-4" aria-hidden />;
+    icon = <AlertTriangle className={size} aria-hidden />;
     text = `${failed.length} failed`;
+    short = String(failed.length);
   } else if (sync.running) {
-    icon = <RefreshCw className="h-4 w-4 animate-spin" aria-hidden />;
+    icon = <RefreshCw className={`${size} animate-spin`} aria-hidden />;
     text = 'Syncing';
   } else if (waiting > 0) {
     tone = 'bg-amber-500 text-black';
-    icon = <CloudUpload className="h-4 w-4" aria-hidden />;
+    icon = <CloudUpload className={size} aria-hidden />;
     text = `${waiting} waiting`;
+    short = String(waiting);
+  }
+
+  if (compact) {
+    // small enough to stack under the signal icon; the tap area stays 44px
+    return (
+      <button
+        type="button"
+        onClick={openSheet}
+        aria-label={`Sync status: ${text}`}
+        title={text}
+        className={`relative inline-flex h-6 min-w-6 items-center justify-center gap-0.5 rounded-full px-1 text-xs font-bold after:absolute after:-inset-2.5 after:content-[''] ${tone}`}
+      >
+        {icon}
+        {short && <span>{short}</span>}
+      </button>
+    );
   }
 
   return (

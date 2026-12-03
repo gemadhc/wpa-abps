@@ -60,8 +60,11 @@ export default function Header() {
 						<p className="text-base font-semibold">More</p>
 					)}
 				</div>
-				<SyncChip />
-				<OnlineChecker />
+				{/* signal on top, sync status under it - small, so the date line has the room */}
+				<div className="flex shrink-0 flex-col items-center gap-1">
+					<OnlineChecker compact />
+					<SyncChip compact />
+				</div>
 			</div>
 		</header>
 	)
