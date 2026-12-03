@@ -9,7 +9,6 @@ import Initial from './Initial';
 import Final from './Final';
 import NumberPad from './NumberPad';
 import { Button, ConfirmDialog } from './ui';
-import { getStops } from "../lib/stop_db"
 
 import { updateReport } from "../lib/reports_db"
 import { updateAssembly } from "../lib/assemblies_db"
@@ -33,17 +32,6 @@ function ResultsBody({ stopID }: { stopID?: string | number }) {
 
   const issues = useMemo(() => reportIssues(formData), [formData]);
 
-  // the stop this report belongs to (saved on the phone), for the address in the header
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- stop rows are untyped
-  const [stop, setStop] = useState<any>(null);
-  useEffect(() => {
-    if (stopID == null) return;
-    let cancelled = false;
-    getStops()
-      .then((stops) => { if (!cancelled) setStop(stops.find((s) => String(s.stopID) === String(stopID)) || null); })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [stopID]);
   const backTo: View = stopID != null ? { type: 'stop', stopID } : { type: 'list' };
 
   // ask before leaving with unsaved entries (Back button, phone back button, swipe)
@@ -106,9 +94,6 @@ function ResultsBody({ stopID }: { stopID?: string | number }) {
 
   const title = formData?.serial_number ? `SN# ${formData.serial_number}` : 'Test report (no serial number yet)'
   const deviceLine = [formData?.type, formData?.size ? `${formData.size}"` : '', titleCase(formData?.location)].filter(Boolean).join(' · ')
-  const stopAddress = stop
-    ? [titleCase(stop.street), [titleCase(stop.city), stop.state, stop.zipcode].filter(Boolean).join(' ')].filter(Boolean).join(', ')
-    : ''
 
   return (
     <div className="flex min-h-[100dvh] w-full flex-col bg-slate-100 text-slate-900">
@@ -123,17 +108,10 @@ function ResultsBody({ stopID }: { stopID?: string | number }) {
           </Button>
         </div>
 
-        {/* which assembly, at which address - shown in full so the tester can be sure */}
+        {/* which assembly - shown in full so the tester can be sure */}
         <div className="px-4 pb-3 pt-1">
           <h1 className="text-lg font-bold leading-tight">{title}</h1>
           {deviceLine && <p className="text-sm text-slate-200">{deviceLine}</p>}
-          {stop && (
-            <p className="mt-1 text-sm text-slate-300">
-              {stop.location_name && <span className="font-semibold text-slate-100">{stop.location_name}</span>}
-              {stop.location_name && stopAddress ? ' — ' : ''}
-              {stopAddress}
-            </p>
-          )}
         </div>
 
         <div role="tablist" aria-label="Report sections" className="flex bg-slate-700">

@@ -23,6 +23,9 @@ type DateContextType = {
   /** completed / total stops for the shown day (set by the stop list, shown in the header) */
   progress: DayProgress;
   setProgress: (p: DayProgress) => void;
+  /** the stop list's day + search panel, opened from the date in the header */
+  dayToolsOpen: boolean;
+  setDayToolsOpen: (open: boolean | ((open: boolean) => boolean)) => void;
 };
 
 // 👉 create context
@@ -41,9 +44,10 @@ export const DateProvider = ({ children }: { children: React.ReactNode }) => {
   };
 
   const [progress, setProgress] = useState<DayProgress>({ done: 0, total: 0 });
+  const [dayToolsOpen, setDayToolsOpen] = useState(false);
 
   return (
-    <DateContext.Provider value={{ date, setDate, resetToToday, today: formatDate(new Date()), progress, setProgress }}>
+    <DateContext.Provider value={{ date, setDate, resetToToday, today: formatDate(new Date()), progress, setProgress, dayToolsOpen, setDayToolsOpen }}>
       {children}
     </DateContext.Provider>
   );

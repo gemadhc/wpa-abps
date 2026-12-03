@@ -27,7 +27,7 @@ export default function Home({ onSelectStop }) {
   const [bins, setBins] = useState<any[]>([])
   const [loading, setLoading] = useState(false)       // nothing saved yet: skeleton
   const [refreshing, setRefreshing] = useState(false) // saved list shown, server answer pending
-  const { date, setDate, today, setProgress } = useDate();
+  const { date, setDate, today, setProgress, dayToolsOpen, setDayToolsOpen } = useDate();
   const [showingSaved, setShowingSaved] = useState(false) // list came from this phone, not the server
   const [download, setDownload] = useState<DownloadProgress | null>(null)
   const [readyCount, setReadyCount] = useState(0)
@@ -65,6 +65,12 @@ export default function Home({ onSelectStop }) {
       setDownload(p)
       if (!p.running) countReady(stops, forDate)
     })
+  }
+
+  // picking a day from the panel closes it
+  const pickDay = (d: string) => {
+    setDayToolsOpen(false)
+    loadDay(d)
   }
 
   // Load stops and bins for a date
@@ -131,12 +137,14 @@ export default function Home({ onSelectStop }) {
 
   return (
     <div className="min-h-[100dvh] bg-slate-100 pt-header pb-footer text-slate-900">
-      {/* DAY + SEARCH (stays under the header while scrolling) */}
+      {/* DAY + SEARCH: opened by tapping the date in the header; stays under it while scrolling */}
+      {dayToolsOpen && (
       <div
+        id="day-tools"
         className="sticky z-10 space-y-2 border-b border-slate-200 bg-slate-100/95 px-4 py-3 backdrop-blur"
         style={{ top: 'calc(var(--header-h) + env(safe-area-inset-top, 0px))' }}
       >
-        <DayNav value={date} today={today} onChange={loadDay} />
+        <DayNav value={date} today={today} onChange={pickDay} />
 
         {list.length > 0 && (
           <div className="flex items-center gap-2">
@@ -176,6 +184,24 @@ export default function Home({ onSelectStop }) {
           </div>
         )}
       </div>
+      )}
+
+      {/* panel closed but the list is filtered: say so, one tap to undo */}
+      {!dayToolsOpen && (query || hideCompleted) && (
+        <div className="flex min-h-11 items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 text-sm" role="status">
+          <span className="truncate text-slate-700">
+            {query ? `Showing stops matching “${query}”` : 'Done stops hidden'}
+            {query && hideCompleted ? ' · done hidden' : ''}
+          </span>
+          <button
+            type="button"
+            onClick={() => { setQuery(''); setHideCompleted(false); }}
+            className="min-h-9 shrink-0 rounded-lg px-2 font-semibold text-slate-900 underline"
+          >
+            Show all
+          </button>
+        </div>
+      )}
 
       {showingSaved && !loading && (
         <div role="status" className="border-b border-amber-300 bg-amber-50 px-4 py-2 text-center text-sm font-medium text-amber-900">
@@ -244,7 +270,9 @@ export default function Home({ onSelectStop }) {
         ) : (
           <div className="mt-4 rounded-2xl bg-white p-8 text-center">
             <p className="font-semibold text-slate-800">No stops on this day</p>
-            <p className="mt-1 text-sm text-slate-600">Use the arrows to check another day.</p>
+            <button type="button" onClick={() => setDayToolsOpen(true)} className="mt-1 min-h-11 text-sm font-semibold text-slate-900 underline">
+              Check another day
+            </button>
           </div>
         )}
       </section>

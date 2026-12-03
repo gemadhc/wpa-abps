@@ -9,6 +9,7 @@ import { useNumberPad } from '../contexts/NumberPadContext';
 //   type        'text' | 'checkbox' | 'radio' | 'select' | 'textarea'
 //   full        spans the whole row
 //   noKeyboard  a reading typed with the docked number pad
+//   leadingZeros  keep zeros typed at the start (e.g. DMR "007")
 //   exclusive   name of a checkbox that is unticked when this one is ticked (Pass / Fail)
 //   trueLabel / falseLabel   words for a radio's two choices (default Yes / No)
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- form fields are declared inline by each form
@@ -33,7 +34,7 @@ export default function Form({ fields, title, hasTitle = false, totalRows = 2 }:
   const onFocusField = (field: Field) => {
     if (!field.noKeyboard) return;
     const current = formData?.[field.name];
-    setTarget(field.name, current === null || current === undefined ? '' : String(current), title ? `${title} · ${field.label}` : field.label);
+    setTarget(field.name, current === null || current === undefined ? '' : String(current), title ? `${title} · ${field.label}` : field.label, { leadingZeros: !!field.leadingZeros });
   };
 
   const setChecked = (field: Field, checked: boolean) => {

@@ -12,7 +12,7 @@ const MAX_LENGTH = 7; // e.g. "1234.56"
 //   7  8  9  Done
 //   .  0 0   (wide)
 export default function NumberPad() {
-  const { targetName, targetLabel, fieldValue, updateValue, clearTarget } = useNumberPad();
+  const { targetName, targetLabel, leadingZeros, fieldValue, updateValue, clearTarget } = useNumberPad();
   if (!targetName) return null;
 
   const current = String(fieldValue ?? '');
@@ -28,7 +28,7 @@ export default function NumberPad() {
       const dot = current.indexOf('.');
       if (dot >= 0 && current.length - dot > 2) return;       // two decimals max
       if (current.length >= MAX_LENGTH) return;
-      next = current === '0' ? key : current + key;            // no leading zeros
+      next = current === '0' && !leadingZeros ? key : current + key; // readings drop a leading zero; DMR keeps it
     }
     updateValue(next);
   };

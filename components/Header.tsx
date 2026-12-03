@@ -5,12 +5,13 @@ import { SyncChip } from "@/components/SyncManager";
 import { useView } from '@/contexts/ViewContext';
 import { useDate } from '@/contexts/DateContext';
 import { formatDay } from '@/lib/format';
+import { ChevronDown } from 'lucide-react';
 
 // Top bar for the list and More screens: the day's progress, sync and signal.
 // (Stop and report screens have their own headers with Back + sync.)
 export default function Header() {
 	const { view } = useView();
-	const { date, today, progress } = useDate();
+	const { date, today, progress, dayToolsOpen, setDayToolsOpen } = useDate();
 	const pathname = usePathname();
 
 	if (pathname === '/login' || pathname === '/reset') return null;
@@ -28,12 +29,22 @@ export default function Header() {
 				<div className="min-w-0 flex-1">
 					{onList ? (
 						<>
-							<p className="truncate text-sm font-semibold">
-								{date === today ? 'Today' : formatDay(date)}
-								<span className="font-normal text-slate-300">
-									{progress.total ? ` · ${progress.done} of ${progress.total} done` : ''}
+							{/* tap the date: change day / search stops */}
+							<button
+								type="button"
+								onClick={() => setDayToolsOpen((open) => !open)}
+								aria-expanded={dayToolsOpen}
+								aria-controls="day-tools"
+								className="-mx-2 flex min-h-8 max-w-full items-center gap-1 rounded-lg px-2 text-left text-sm font-semibold active:bg-white/10"
+							>
+								<span className="truncate">
+									{date === today ? `Today · ${formatDay(date)}` : formatDay(date)}
+									<span className="font-normal text-slate-300">
+										{progress.total ? ` · ${progress.done} of ${progress.total} done` : ''}
+									</span>
 								</span>
-							</p>
+								<ChevronDown className={`h-4 w-4 shrink-0 transition-transform ${dayToolsOpen ? 'rotate-180' : ''}`} aria-hidden />
+							</button>
 							<div
 								className="mt-1 h-1.5 w-full max-w-48 overflow-hidden rounded-full bg-white/20"
 								role="progressbar"

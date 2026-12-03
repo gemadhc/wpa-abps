@@ -7,8 +7,8 @@ export default function Remarks(){
 		{ name: 'so1_rusted', label: 'Rusted', type:"checkbox", full: false},
 		{ name: 'so2', label: 'Shut-off #2', type:"radio", trueLabel: 'On', falseLabel: 'Off' },
 		{ name: 'so2_rusted', label: 'Rusted', type:"checkbox"},
-		{ name: 'upstream', label: 'Upstream', type:"radio", full: true, trueLabel: 'On', falseLabel: 'Off' },
-		{ name: 'upstream_rusted', label: 'Rusted', type:"checkbox", full: true},
+		{ name: 'upstream', label: 'Upstream', type:"radio", full: false, trueLabel: 'On', falseLabel: 'Off' },
+		{ name: 'upstream_rusted', label: 'Rusted', type:"checkbox", full: false},
 		{ name: 'comments', label: 'Note', type:"textarea", full: true},
 	]
 
