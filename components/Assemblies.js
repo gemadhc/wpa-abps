@@ -1,549 +1,255 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
-import { useRouter } from 'next/navigation';
-import { Dialog } from '@headlessui/react';
-import { X, PlusCircle } from 'lucide-react';
-
-import Results from "./Results";
-import WaterLoader from "../components/WaterLoader";
-
-import { ReportProvider } from "../contexts/ReportContext";
+import { PlusCircle, ChevronRight, CheckCircle2, XCircle, Ban } from 'lucide-react';
 
 import { addAssembly } from "../lib/assemblies_db";
 import { syncServices, syncAssemblies, syncReports } from "../lib/sync";
-import { serviceNotReady, markAll} from "../lib/services_db";
+import { serviceNotReady, markAll } from "../lib/services_db";
+import { reportError } from "../lib/api";
+import { toast } from "../lib/toast";
+import { titleCase } from "../lib/format";
+import { Button, ConfirmDialog } from "./ui";
 
-export default function Assemblies({
-  list = [],
-  reloadServices,
-  stopID,
-  addressID,
-  navigateToReport
-}) {
+const REASONS = ['Unable to locate', 'Ran out of time', 'Removed'];
+const phrase = (label) => `${label}.`;
 
-  const [openReasonDialog, setOpenReasonDialog] = useState(false);
-  const [openResultsDialog, setOpenResultsDialog] = useState(false);
+const isReady = (a) => !(a.ready === false || a.ready === 0);
 
-  const [selectedAssembly, setSelectedAssembly] = useState(null);
+const result = (a) => {
+  if (a.initialTest_pass) return { text: 'Passed', cls: 'bg-green-100 text-green-800', Icon: CheckCircle2 };
+  if (a.initialTest_fail) return { text: 'Failed', cls: 'bg-red-100 text-red-800', Icon: XCircle };
+  return null;
+};
 
+// Upload the change in the background; the list already shows it.
+const syncAll = () => Promise.all([syncServices(), syncReports(), syncAssemblies()]).catch(() => {});
+
+export default function Assemblies({ list = [], reloadServices, stopID, addressID, navigateToReport }) {
+  const [localList, setLocalList] = useState([]);
+  const [selected, setSelected] = useState(null);   // assembly being marked not ready
   const [reason, setReason] = useState('');
-
-  const [initialReport, setInitialReport] = useState(null);
-  const [initialDevice, setInitialDevice] = useState(null);
-
-  const [loadAssembly, setLoadAssembly] = useState(false);
-
+  const [applyToAll, setApplyToAll] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
 
-  const [saving, setSaving] = useState(false);
-
-  const [localList, setLocalList] = useState([]);
-
-  const [unableToLocate, setUnableToLocate] = useState(false);
-  const [ranOutOfTime, setRanOutOfTime] = useState(false);
-  const [removed, setRemoved] = useState(false);
-  const [applyToAll, setApplyToAll] = useState(false);
-
-  const router = useRouter();
-
-  /* =========================
-      SYNC PROPS -> LOCAL STATE
-  ========================= */
+  useEffect(() => { setLocalList(list); }, [list]);
 
   useEffect(() => {
-    setLocalList(list);
-  }, [list]);
-
-  /* =========================
-      ONLINE STATUS
-  ========================= */
-
-  useEffect(() => {
-    const updateOnlineStatus = () => {
-      setIsOnline(navigator.onLine);
-    };
-
-    window.addEventListener('online', updateOnlineStatus);
-    window.addEventListener('offline', updateOnlineStatus);
-
-    updateOnlineStatus();
-
+    const update = () => setIsOnline(navigator.onLine);
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    update();
     return () => {
-      window.removeEventListener('online', updateOnlineStatus);
-      window.removeEventListener('offline', updateOnlineStatus);
+      window.removeEventListener('online', update);
+      window.removeEventListener('offline', update);
     };
   }, []);
 
-  /* =========================
-      INITIAL LOAD
-  ========================= */
-
-  useEffect(() => {
-    reloadServices();
-  }, []);
-
-  /* =========================
-      SORTED LIST
-  ========================= */
-
+  // open first: not tested yet, then tested / not ready
   const sortedList = useMemo(() => {
-    return [...localList].sort((a, b) => {
-      if (a.state === 'COMPLETED' && b.state !== 'COMPLETED') return 1;
-      if (a.state !== 'COMPLETED' && b.state === 'COMPLETED') return -1;
-      return 0;
-    });
+    const rank = (a) => (a.pending ? 1 : result(a) || !isReady(a) ? 2 : 0);
+    return [...localList].sort((a, b) => rank(a) - rank(b));
   }, [localList]);
 
-  /* =========================
-      NAVIGATION
-  ========================= */
+  const openReport = (assembly) => navigateToReport(assembly.testReportID, assembly.assemblyID, stopID);
 
-  const handleRowClick = (assembly) => {
-    console.log("opening report... ",  assembly.testReportID, assembly.assemblyID, stopID)
-    navigateToReport(
-      assembly.testReportID,
-      assembly.assemblyID, 
-      stopID
-    );
-  };
-
-  /* =========================
-      READY TOGGLE
-  ========================= */
-
-  const handleToggleReady = async (assembly) => {
-    if (assembly.ready) {
-      setSelectedAssembly(assembly);
-      setOpenReasonDialog(true);
-
-    } else {
-      console.log("flagging as ready")
-      /* optimistic update */
-      setLocalList(prev =>
-        prev.map(item =>
-          item.serviceID === assembly.serviceID
-            ? {
-                ...item,
-                ready: true,
-                reason: ''
-              }
-            : item
-        )
-      );
-
-      await serviceNotReady(
-        stopID,
-        assembly.serviceID,
-        '',
-        true
-      );
-
-      await syncServices();
-      await syncReports();
-      await syncAssemblies();
-
+  // ---- ready / not ready ----
+  const markReady = async (assembly) => {
+    setLocalList((prev) => prev.map((it) => it.serviceID === assembly.serviceID ? { ...it, ready: true, reason: '' } : it));
+    try {
+      await serviceNotReady(stopID, assembly.serviceID, '', true);
+      toast('Marked ready');
+      syncAll().then(() => reloadServices());
+    } catch (err) {
+      reportError(err, "Couldn't save that change. Try again.");
       reloadServices();
     }
   };
 
-  /* =========================
-      REASON STRING
-  ========================= */
-
-  useEffect(() => {
-    let newReason = '';
-    if (unableToLocate) newReason += ' Unable To Locate.';
-    if (ranOutOfTime) newReason += ' Ran out of time.';
-    if (removed) newReason += ' Removed.';
-
-    setReason(newReason.trim());
-
-  }, [unableToLocate, ranOutOfTime, removed]);
-
-  /* =========================
-      SUBMIT NOT READY
-  ========================= */
-
-  const handleSubmitReason = async () => {
-    if (applyToAll) {
-      console.log("flagging all as not ready ", reason)
-
-      setLocalList( prev =>
-        prev.map(item => ({
-          ...item,
-          ready: false,
-          reason
-        }))
-      );
-      await markAll(stopID, false, reason); 
-
-    } else {
-      setLocalList(prev =>
-        prev.map(item =>
-          item.serviceID === selectedAssembly.serviceID
-            ? {
-                ...item,
-                ready: false,
-                reason
-              }
-            : item
-        )
-      );
-      
-      await serviceNotReady(
-          stopID,
-          selectedAssembly.serviceID,
-          reason,
-          false
-      );
-    }
-
-    /* RESET FORM */
-    console.log("Resetting form")
-    setUnableToLocate(false);
-    setRanOutOfTime(false);
-    setRemoved(false);
-    setApplyToAll(false);
-    await syncServices();
-    await syncReports();
-    await syncAssemblies();
-    reloadServices();
-
+  const openNotReady = (assembly) => {
+    setSelected(assembly);
     setReason('');
-    /* CLOSE DIALOG IMMEDIATELY */
-    setOpenReasonDialog(false);
+    setApplyToAll(false);
   };
 
+  const toggleReason = (label) => {
+    setReason((text) => {
+      const p = phrase(label);
+      if (text.includes(p)) return text.replace(p, '').replace(/\s{2,}/g, ' ').trim();
+      return `${text.trim()} ${p}`.trim();
+    });
+  };
 
+  const submitNotReady = async () => {
+    const text = reason.trim();
+    if (!text || !selected) return;
+    setSaving(true);
+    try {
+      if (applyToAll) {
+        setLocalList((prev) => prev.map((it) => ({ ...it, ready: false, reason: text })));
+        await markAll(stopID, false, text);
+      } else {
+        setLocalList((prev) => prev.map((it) => it.serviceID === selected.serviceID ? { ...it, ready: false, reason: text } : it));
+        await serviceNotReady(stopID, selected.serviceID, text, false);
+      }
+      setSelected(null);
+      toast(applyToAll ? 'All assemblies marked not ready' : 'Marked not ready');
+      syncAll().then(() => reloadServices());
+    } catch (err) {
+      reportError(err, "Couldn't save that change. Try again.");
+    } finally {
+      setSaving(false);
+    }
+  };
 
+  // ---- add ----
   const handleAddAssembly = async () => {
-    await addAssembly(addressID, stopID);
-    await syncReports();
-    await syncServices();
-    await syncAssemblies();
-
-    reloadServices();
+    setAdding(true);
+    try {
+      await addAssembly(addressID, stopID);
+      toast(isOnline ? 'Assembly added' : 'Assembly added — it uploads when you have signal');
+      await reloadServices();
+      syncAll().then(() => reloadServices());
+    } catch (err) {
+      reportError(err, "Couldn't add the assembly. Try again.");
+    } finally {
+      setAdding(false);
+    }
   };
-
-  /* =========================
-      PASS FAIL
-  ========================= */
-
-  function passFailString(pass = false, fail = false) {
-
-    if (pass) return 'Pass';
-
-    if (fail) return 'Fail';
-
-    return '';
-  }
 
   return (
-    <div className="space-y-3 p-0 w-full no-scrollbar">
+    <div className="w-full space-y-3">
+      {sortedList.length === 0 && (
+        <p className="rounded-2xl bg-white p-6 text-center text-sm text-slate-700">No assemblies at this stop yet.</p>
+      )}
 
-      {/* ASSEMBLY CARDS */}
-      {sortedList.map((assembly, ind) => assembly.pending ? (
-
-        // Added on this phone; it gets a report once it's created on the server
-        <div
-          key={`pending-${assembly.assemblyID}`}
-          className="rounded-xl border border-dashed border-amber-400 bg-amber-50 p-4 shadow-sm"
-        >
-          <p className="font-semibold text-gray-900">New assembly</p>
-          <p className="text-sm text-amber-800">
-            Waiting to upload — the test report opens once it's created.
-          </p>
-        </div>
-
-      ) : (
-
-        <div
-          key={ind}
-          onClick={() => handleRowClick(assembly)}
-          className={`
-            ${
-              assembly.state === 'COMPLETED'
-                ? 'bg-green-50 border border-green-500'
-                : 'bg-white border border-slate-100'
-            }
-            rounded-xl shadow-sm p-4 transition
-          `}
-        >
-
-          {/* HEADER */}
-
-          <div className="flex justify-between items-start">
-            <div>
-              <p className="font-semibold text-gray-900">
-                SN# {assembly?.serial_number || `Assembly ${ind + 1}`}
-              </p>
-
-              <p className="text-sm text-gray-500">
-                {assembly?.location?.toLowerCase() || ''}
-              </p>
+      {sortedList.map((assembly, ind) => {
+        if (assembly.pending) {
+          // Added on this phone; it gets a report once it's created on the server
+          return (
+            <div key={`pending-${assembly.assemblyID}`} className="rounded-2xl border-2 border-dashed border-amber-400 bg-amber-50 p-4">
+              <p className="font-semibold text-slate-900">New assembly</p>
+              <p className="text-sm text-amber-900">Waiting to upload — the test report opens once it&apos;s created.</p>
             </div>
+          );
+        }
 
-            {/* READY CHECKBOX */}
+        const ready = isReady(assembly);
+        const res = result(assembly);
+        const title = `SN# ${assembly?.serial_number || `Assembly ${ind + 1}`}`;
 
-            <div className="flex flex-col">
-
-              <input
-                type="checkbox"
-                checked={assembly.ready ?? true}
-                onChange={() => handleToggleReady(assembly)}
-                onClick={(e) => e.stopPropagation()}
-                className="
-                  w-6 h-6 rounded-md border-gray-300
-                  text-green-600 focus:ring-green-500
-                  ml-2 accent-pink-500
-                "
-              />
-
-              <label className="italic text-slate-800">
-                Ready
-              </label>
-
-            </div>
-
-          </div>
-
-          {/* SERVICE INFO */}
-
-          <div className="text-sm text-gray-500">
-
-            <p>
-              {assembly.serviceType?.toUpperCase() || '—'}
-            </p>
-
-            <p>
-              {assembly?.state}{' '}
-              {
-                passFailString(
-                  Boolean(assembly?.initialTest_pass),
-                  Boolean(assembly?.initialTest_fail)
-                )
-              }
-            </p>
-
-          </div>
-
-          {/* REASON */}
-
-          {assembly.reason && (
-            <div className="bg-red-50 text-red-700 text-sm p-2 rounded-lg mt-2">
-              {assembly.reason}
-            </div>
-          )}
-
-        </div>
-      ))}
-
-      {/* ADD ASSEMBLY (works offline too: it's queued and created when the phone reconnects) */}
-
-      {
-        (
-          <button
-            onClick={handleAddAssembly}
-            className="
-              w-full flex items-center justify-center gap-2
-              p-3 rounded-xl bg-gray-300 text-gray-800
-              font-medium active:bg-amber-700
-              transition disabled:bg-gray-100
-              disabled:cursor-not-allowed
-            "
+        return (
+          <div
+            key={assembly.serviceID ?? ind}
+            className={`overflow-hidden rounded-2xl border bg-white ${
+              res ? 'border-green-300' : !ready ? 'border-amber-300' : 'border-slate-200'
+            }`}
           >
-            <PlusCircle className="w-5 h-5" />
-
-            Add Assembly{!isOnline && " (uploads when online)"}
-          </button>
-        )
-      }
-
-      {/* REASON DIALOG */}
-
-      <Dialog
-        open={openReasonDialog}
-        onClose={() => setOpenReasonDialog(false)}
-        className="relative z-50"
-      >
-
-        <div className="fixed inset-0 bg-black/30" />
-
-        <div className="fixed inset-0 flex items-center justify-center p-4">
-
-          <Dialog.Panel className="bg-white rounded-2xl px-5 pb-10 w-full max-w-sm text-black">
-
-            <div className="flex flex-row justify-between py-3 mb-5">
-
-              <Dialog.Title className="font-semibold text-lg">
-                Mark as Not Ready
-              </Dialog.Title>
-
-              <button onClick={() => setOpenReasonDialog(false)}>
-                <X className="w-5 h-5 text-slate-800 border rounded" />
-              </button>
-
-            </div>
-
-            {/* TEXTAREA */}
-
-            <textarea
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              className="w-full border rounded-lg p-2 text-sm mb-3"
-            />
-
-            {/* CHECKBOXES */}
-
-            <div className="space-y-2 text-sm flex flex-col">
-
-              <label>
-                <input
-                  type="checkbox"
-                  checked={unableToLocate}
-                  onChange={(e) =>
-                    setUnableToLocate(e.target.checked)
-                  }
-                />
-                {' '}
-                Unable to locate
-              </label>
-
-              <label>
-                <input
-                  type="checkbox"
-                  checked={ranOutOfTime}
-                  onChange={(e) =>
-                    setRanOutOfTime(e.target.checked)
-                  }
-                />
-                {' '}
-                Ran out of time
-              </label>
-
-              <label>
-                <input
-                  type="checkbox"
-                  checked={removed}
-                  onChange={(e) =>
-                    setRemoved(e.target.checked)
-                  }
-                />
-                {' '}
-                Removed
-              </label>
-
-            </div>
-
-            {/* APPLY TO ALL  */}
- 
-            <div className="mt-3 border-t pt-2">
-
-              <label className="text-sm">
-
-                <input
-                  type="checkbox"
-                  checked={applyToAll}
-                  onChange={(e) =>
-                    setApplyToAll(e.target.checked)
-                  }
-                />
-                {' '}
-                Apply to all
-
-              </label>
-
-            </div>
-
-            {/* SUBMIT */}
-
+            {/* main area: opens the test report */}
             <button
-              onClick={handleSubmitReason}
-              className="mt-4 w-full bg-slate-600 text-white p-2 rounded-lg disabled:bg-gray-200 disabled:text-gray-500"
-              disabled = { reason == '' }
+              type="button"
+              onClick={() => openReport(assembly)}
+              className="flex w-full items-start gap-3 p-4 text-left active:bg-slate-50"
+              aria-label={`Open test report for ${title}`}
             >
-              Submit
+              <div className="min-w-0 flex-1">
+                <p className="text-base font-semibold text-slate-900">{title}</p>
+                {assembly?.location && <p className="text-sm text-slate-600">{titleCase(assembly.location)}</p>}
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {assembly.serviceType && (
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-sm text-slate-700">{titleCase(assembly.serviceType)}</span>
+                  )}
+                  {res ? (
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-sm font-semibold ${res.cls}`}>
+                      <res.Icon className="h-4 w-4" aria-hidden /> {res.text}
+                    </span>
+                  ) : ready ? (
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-sm font-semibold text-slate-700">Not tested yet</span>
+                  ) : null}
+                </div>
+              </div>
+              <ChevronRight className="mt-1 h-5 w-5 shrink-0 text-slate-400" aria-hidden />
             </button>
 
-          </Dialog.Panel>
+            {/* status row */}
+            {ready ? (
+              <div className="flex justify-end border-t border-slate-100 px-3 py-2">
+                <Button variant="secondary" onClick={() => openNotReady(assembly)}>
+                  <Ban className="h-4 w-4" aria-hidden /> Mark not ready
+                </Button>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2 border-t border-amber-200 bg-amber-50 px-3 py-2">
+                <p className="min-w-0 text-sm text-amber-900">
+                  <span className="font-semibold">Not ready:</span> {assembly.reason || 'no reason given'}
+                </p>
+                <Button variant="secondary" className="shrink-0" onClick={() => markReady(assembly)}>
+                  Mark ready
+                </Button>
+              </div>
+            )}
+          </div>
+        );
+      })}
 
-        </div>
+      {/* ADD ASSEMBLY (works offline too: it's queued and created when the phone reconnects) */}
+      <Button variant="secondary" size="lg" block loading={adding} onClick={handleAddAssembly}>
+        <PlusCircle className="h-5 w-5" aria-hidden />
+        Add assembly{!isOnline && ' (uploads when online)'}
+      </Button>
 
-      </Dialog>
-
-      {/* RESULTS DIALOG */}
-
-      <Dialog
-        open={openResultsDialog}
-        onClose={() => setOpenResultsDialog(false)}
-        className="relative z-50"
+      {/* NOT READY */}
+      <ConfirmDialog
+        open={!!selected}
+        title="Mark as not ready"
+        tone="warning"
+        confirmLabel="Mark not ready"
+        confirmDisabled={!reason.trim()}
+        busy={saving}
+        onConfirm={submitNotReady}
+        onCancel={() => setSelected(null)}
       >
-
-        <div className="fixed inset-0 flex items-center justify-center p-0">
-
-          <Dialog.Panel className="bg-white w-full h-full flex flex-col text-black">
-
-            {
-              loadAssembly ? (
-
-                <div className="pt-15">
-
-                  <p className="text-slate-500 font-bold text-center">
-                    Loading Results
-                  </p>
-
-                  <WaterLoader />
-
-                </div>
-
-              ) : (
-
-                <div className="flex-1 bg-teal-500 w-full">
-
-                  {
-                    initialReport && initialDevice ? (
-
-                      <ReportProvider
-                        initialReport={initialReport}
-                        initialDevice={initialDevice}
-                      >
-
-                        <Results
-                          closeMe={() =>
-                            setOpenResultsDialog(false)
-                          }
-                          reloadServices={() => reloadServices()}
-                          saving={(bool) => setSaving(bool)}
-                          stopID={stopID}
-                        />
-
-                      </ReportProvider>
-
-                    ) : (
-
-                      <div className="pt-20 text-center">
-
-                        <p className="text-gray-500 font-bold">
-                          Loading Results...
-                        </p>
-
-                        <WaterLoader />
-
-                      </div>
-                    )
-                  }
-
-                </div>
-              )
-            }
-
-          </Dialog.Panel>
-
+        <p className="mb-2 text-sm text-slate-700">Pick a reason or type one:</p>
+        <div className="mb-3 flex flex-wrap gap-2">
+          {REASONS.map((label) => {
+            const on = reason.includes(phrase(label));
+            return (
+              <button
+                key={label}
+                type="button"
+                aria-pressed={on}
+                onClick={() => toggleReason(label)}
+                className={`min-h-11 rounded-full px-4 text-sm font-semibold ${
+                  on ? 'bg-amber-500 text-black' : 'border border-slate-300 bg-white text-slate-800'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
-
-      </Dialog>
-
+        <label className="block">
+          <span className="sr-only">Reason</span>
+          <textarea
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            rows={3}
+            placeholder="Reason"
+            className="w-full rounded-xl border border-slate-300 p-3 text-base"
+          />
+        </label>
+        <label className="mt-2 flex min-h-11 items-center gap-3 text-base">
+          <input
+            type="checkbox"
+            checked={applyToAll}
+            onChange={(e) => setApplyToAll(e.target.checked)}
+            className="h-6 w-6 accent-slate-800"
+          />
+          Apply to every assembly at this stop
+        </label>
+      </ConfirmDialog>
     </div>
   );
 }

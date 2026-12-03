@@ -1,44 +1,22 @@
 'use client'
 
-import StopBody from '@/components/StopBody';
-import { getStops } from '@/lib/stop_db';
-import { useState, useEffect } from 'react'
-import WaterLoader from '@/components/WaterLoader'; 
-import { ViewTransition } from 'react'
+import { useEffect } from 'react'
+import { useRouter } from 'next/navigation'
+import { SkeletonCards } from '@/components/ui'
 
-export default  function ClientComponent({ stopID }) {
-	const [stop, setStop] = useState(null)
-	const [loaded, setLoaded] = useState(false)
-	const getter = async ()=>{
-		let stops = await getStops(); 
-  	    let item = stops.find((s) => s.stopID == stopID);
-  	    if(item){
-  	    	
-  	    	setStop(item)
-  	    }
-	}
-	
-	useEffect(()=>{
-		getter()
-	}, [])
+// Old address of a stop (bookmarks, history). Stops open inside the main
+// screen now, with working Back navigation: hand over and redirect.
+export default function ClientComponent({ stopID }) {
+	const router = useRouter()
 
-  return (
-  	<div  id = "stop-client" style={{ viewTransitionName: `stop-${stopID}` }}>
-  		<ViewTransition>
-  		{
-  			stop ? 
-  				<StopBody
-			      item={stop}
-			      stopID={stopID}
-			    />
-			: 
-				<div> 
-					<h2>Loading...</h2>
-					<WaterLoader />
-				</div>
-  		}
+	useEffect(() => {
+		try {
+			localStorage.setItem('viewState', JSON.stringify({ type: 'stop', stopID }))
+		} catch {
+			// no storage: the list opens instead
+		}
+		router.replace('/')
+	}, [router, stopID])
 
-	    </ViewTransition>
-    </div>
-  );
+	return <SkeletonCards count={3} className="p-4 pt-header" />
 }

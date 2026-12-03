@@ -72,7 +72,7 @@ const DatePicker = forwardRef<HTMLInputElement, DatePickerProps>(
             max={max}
             disabled={disabled}
             required={required}
-            className={`w-full appearance-none px-3 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-indigo-400 placeholder-black text-sm ${
+            className={`w-full appearance-none px-3 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-slate-800 placeholder-black text-sm ${
               disabled ? "bg-gray-100 text-white" : "bg-white"
             }`}
           />

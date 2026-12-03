@@ -61,17 +61,33 @@ const createRoute = async (waypoints, currentLocation, destination) => {
   
 };
 
-// Main function to route stops
+// Same set of stops -> same order: don't ask Google again on every refresh.
+const routeCache = new Map();
+const cacheKey = (stops) => stops.map((s) => s.stopID).sort().join(',');
+
+// Main function to route stops. Always returns every stop: the routed ones in
+// driving order, then any beyond the waypoint limit in their original order.
 export const routeStops = async (stoplist) => {
+  if (!stoplist?.length) return [];
+  const key = cacheKey(stoplist);
+  const cached = routeCache.get(key);
+  if (cached) {
+    const byID = new Map(stoplist.map((s) => [s.stopID, s]));
+    return cached.map((id) => byID.get(id)).filter(Boolean);
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return stoplist;
   try {
     const currentLocation = await getCurrentLocation();
-    const stopsToRoute = stoplist.slice(0, process.env.MAX_WAYPOINTS || 10);
+    const limit = Number(process.env.MAX_WAYPOINTS) || 10;
+    const stopsToRoute = stoplist.slice(0, limit);
     const waypoints = stopsToRoute.map((stop) => convertToWayPoint(stop));
     const order = await createRoute(waypoints, currentLocation);
 
-     if (order.length  && order[0] != -1) {
-      const orderedStops = order.map((i) => stoplist[i]);
-      return orderedStops;
+    if (Array.isArray(order) && order.length && order[0] != -1) {
+      const routed = order.map((i) => stopsToRoute[i]).filter(Boolean);
+      const ordered = [...routed, ...stoplist.filter((s) => !routed.includes(s))];
+      routeCache.set(key, ordered.map((s) => s.stopID));
+      return ordered;
     }
     return stoplist;
   } catch (err) {

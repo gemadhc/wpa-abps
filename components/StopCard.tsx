@@ -1,109 +1,81 @@
 'use client';
-import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
-import { CheckCircle2 } from 'lucide-react';
-import { navigateWithTransition } from "@/lib/viewTransition";
+import { CheckCircle2, Clock, Wrench, ChevronRight } from 'lucide-react';
+import { timeWindow, titleCase } from '@/lib/format';
 
+type Props = {
+  stopID: string | number
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- stop rows come untyped from the API / IndexedDB
+  item: any
+  onSelectStop: (id: string | number) => void
+  /** position in today's driving order (not shown for completed stops) */
+  order?: number
+  /** assemblies at this stop, when known (saved on the phone) */
+  assemblyCount?: number
+}
 
-export default function StopCard({ stopID, item, onSelectStop}) {
-  const router = useRouter();
-
-  const [completed, setCompleted] = useState(false);
-  const [isTimed, setIsTimed] = useState(false);
-  const [isSpecificTime, setIsSpecificTime] = useState(false);
-
-  const formatTime = (time) => {
-    if (!time) return "";
-    const [hour, minute] = time.split(':').map(Number);
-    const ampm = hour >= 12 ? 'PM' : 'AM';
-    const displayHour = hour % 12 || 12;
-    return `${displayHour}:${minute.toString().padStart(2, '0')} ${ampm}`;
-  };
-
-  useEffect(() => {
-    if (item) {
-      if (item.startTime === "08:00" && item.endTime === "16:00") {
-        setIsTimed(false);
-      } else {
-        setIsTimed(true);
-        setIsSpecificTime(item.startTime === item.endTime);
-      }
-
-      if (item.status?.toUpperCase() === "COMPLETED") {
-        setCompleted(true);
-      }
-    }
-  }, [item]);
-
-  
-  useEffect(()=>{
-    router.prefetch(`/stop/${item.stopID}`);
-  }, [])
-
-  const headerBg =
-    item.status === 'COMPLETED'
-      ? 'bg-green-100 border-green-300'
-      : 'bg-gray-50 border-gray-200';
-
-  const handleNavigate = () => {
-    onSelectStop(stopID)
-  };
+export default function StopCard({ stopID, item, onSelectStop, order, assemblyCount }: Props) {
+  const completed = item.status?.toUpperCase() === 'COMPLETED';
+  const timeText = timeWindow(item);
+  const address = [titleCase(item?.street), [titleCase(item?.city), item?.state, item?.zipcode].filter(Boolean).join(' ')]
+    .filter(Boolean)
+    .join(', ');
 
   return (
-    <div
-      onClick={handleNavigate}
-      className="bg-white rounded-2xl shadow-md border border-gray-200 
-      overflow-hidden cursor-pointer transition-all hover:shadow-lg hover:scale-[1.01] max-w-xl mx-auto"
+    <button
+      type="button"
+      onClick={() => onSelectStop(stopID)}
+      className={`block w-full overflow-hidden rounded-2xl border bg-white text-left shadow-sm transition active:scale-[0.99] ${
+        completed ? 'border-green-300 border-l-8 border-l-green-600' : 'border-slate-200'
+      }`}
       style={{ viewTransitionName: `stop-${stopID}` }}
+      aria-label={`${item.location_name || 'Stop'}${completed ? ', completed' : ''}${timeText ? `, ${timeText}` : ''}`}
     >
-      <div className={`flex justify-between items-start p-3 ${headerBg} border-b gap-2`}>
-        
-        <div className="flex-1">
-          <div className="text-sm text-gray-600 font-medium mb-1">
-            {isTimed && (
-              <span className="text-red-500 font-bold">
-                {isSpecificTime ? (
-                  <>{formatTime(item.startTime)} • </>
-                ) : (
-                  <>
-                    {formatTime(item.startTime)} - {formatTime(item.endTime)} •{' '}
-                  </>
-                )}
+      <div className="flex items-start gap-3 p-4">
+        {/* order / done */}
+        <div className="flex w-9 shrink-0 justify-center pt-0.5">
+          {completed ? (
+            <CheckCircle2 className="h-8 w-8 text-green-600" aria-hidden />
+          ) : order ? (
+            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-800 text-sm font-bold text-white" aria-hidden>
+              {order}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <div className="mb-1 flex flex-wrap items-center gap-1.5">
+            {timeText && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-sm font-semibold text-amber-900">
+                <Clock className="h-3.5 w-3.5" aria-hidden /> {timeText}
               </span>
             )}
-            {item.status} • {item.isRouted ? 'ROUTED' : 'NOT ROUTED'}
+            {completed ? (
+              <span className="rounded-full bg-green-100 px-2 py-0.5 text-sm font-semibold text-green-800">Done</span>
+            ) : item.status && item.status.toUpperCase() !== 'SCHEDULED' ? (
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-sm text-slate-700">{titleCase(item.status)}</span>
+            ) : null}
           </div>
 
-          <div className="text-base font-semibold text-gray-800">
-            {item.location_name}
-          </div>
+          <p className="text-base font-semibold text-slate-900">{item.location_name}</p>
+          <p className="text-sm text-slate-600">{address}</p>
 
-          <div className="text-sm text-gray-500">
-            {item?.street?.toLowerCase() || ''} <br />
-            {item?.city?.toLowerCase() || ''} {item?.state || ''} {item?.zipcode?.toLowerCase() || ''}
-          </div>
-
-          <div className="text-sm text-gray-600 mt-2 italic">
-            {(item.comment || "").length > 90
-              ? `${item.comment.slice(0, 90)}…`
-              : item.comment}
-          </div>
-
-          <div className="text-xs text-gray-400 mt-1">
-            Scheduled by:{' '}
-            <span className="font-medium text-gray-700">
-              {item.tester_name}
-            </span>
-          </div>
-        </div>
-
-        {/* Status Icon */}
-        <div className="flex items-center">
-          {completed && (
-            <CheckCircle2 className="text-green-600 w-6 h-6" />
+          {item.comment && (
+            <p className="mt-1 line-clamp-2 text-sm italic text-slate-700">{item.comment}</p>
           )}
+
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-600">
+            {assemblyCount != null && (
+              <span className="inline-flex items-center gap-1">
+                <Wrench className="h-4 w-4" aria-hidden />
+                {assemblyCount} {assemblyCount === 1 ? 'assembly' : 'assemblies'}
+              </span>
+            )}
+            {item.tester_name && <span>Scheduled by {item.tester_name}</span>}
+          </div>
         </div>
+
+        <ChevronRight className="mt-2 h-5 w-5 shrink-0 text-slate-400" aria-hidden />
       </div>
-    </div>
+    </button>
   );
 }

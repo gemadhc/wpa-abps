@@ -1,71 +1,18 @@
-import { getToken as getAuthToken } from './session.js'; // helper to get JWT
-import { authFetch } from '../lib/auth';
+import { apiRequest } from '../lib/api';
 const server = process.env.SERVER;
 const office = process.env.OFFICE;
 
-/**
- * Generic fetch wrapper to include JWT
- */
-// login token + automatic renewal (lib/auth.tsx)
-const fetchWithJWT = (url, options = {}) => authFetch(url, options);
-
-// ---- API calls ---- //
-
-const readAssembly = (id) =>
-  fetchWithJWT(`${office}/assembly?` + new URLSearchParams({ id }));
-
-const update = (obj) =>
-  fetchWithJWT(`${server}/assembly`, {
-    method: "PUT",
-    body: JSON.stringify({ obj }),
-  });
-
-const create = (stopID, addressID) =>
-  fetchWithJWT(`${server}/assembly`, {
-    method: "POST",
-    body: JSON.stringify({ stopID, addressID }),
-  });
-
-// ---- Exported async functions ---- //
+// Failures reject with an ApiError (lib/api.ts).
 
 export const requestAssembly = async (id) => {
-  try {
-    const response = await readAssembly(id);
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data.message || "Failed to read assembly");
-    }
-    return data.Assembly?.length ? data.Assembly[0] : {};
-  } catch (err) {
-    console.error("requestAssembly error:", err);
-    throw err;
-  }
+  const data = await apiRequest<{ Assembly?: unknown[] }>(`${office}/assembly?` + new URLSearchParams({ id }), {
+    fallback: "Couldn't load the assembly",
+  });
+  return data?.Assembly?.length ? data.Assembly[0] : {};
 };
 
-export const updateAssembly = async (obj) => {
-  try {
-    const response = await update(obj);
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data.message || "Failed to update assembly");
-    }
-    return data;
-  } catch (err) {
-    console.error("updateAssembly error:", err);
-    throw err;
-  }
-};
+export const updateAssembly = (obj) =>
+  apiRequest(`${server}/assembly`, { method: 'PUT', body: { obj }, fallback: "Couldn't update the assembly" });
 
-export const createAssembly = async (addressID, stopID) => {
-  try {
-    const response = await create(stopID, addressID);
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data.message || "Failed to create assembly");
-    }
-    return data;
-  } catch (err) {
-    console.error("createAssembly error:", err);
-    throw err;
-  }
-};
+export const createAssembly = (addressID, stopID) =>
+  apiRequest(`${server}/assembly`, { method: 'POST', body: { stopID, addressID }, fallback: "Couldn't create the assembly" });

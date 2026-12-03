@@ -1,13 +1,13 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Dialog } from '@headlessui/react';
-import { X, CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, ChevronLeft, AlertTriangle } from 'lucide-react';
 
 import Details from './Details';
 import Assemblies from './Assemblies';
 import Invoice from './Invoice';
-import WaterLoader from './WaterLoader';
+import { SyncChip } from './SyncManager';
+import { Button, ConfirmDialog, SkeletonCards, UpdatingHint } from './ui';
 
 import { requestServices } from "../actions/stop";
 import { requestBilling, requestInvoice, requestItems } from "../actions/invoice";
@@ -16,6 +16,9 @@ import { requestAssembly } from "../actions/assembly";
 
 import { syncStops } from "../lib/sync";
 import { updateStop } from "../lib/stop_db";
+import { reportError } from "../lib/api";
+import { toast } from "../lib/toast";
+import { titleCase } from "../lib/format";
 
 import { getBilling, createItem } from "../lib/billing_db";
 import { createItem as createInvoice, getInvoice } from "../lib/invoice_db";
@@ -24,39 +27,46 @@ import { createItem as createAssemblyItem, getAssembly, getPendingAssemblies } f
 import { getLineItems, addLineItems } from "../lib/lineitem_db";
 import { createItem as createReport, getReport } from "../lib/reports_db";
 
-import Confetti from "react-confetti";
+/** An assembly counts as handled when it has a test result or was marked not ready. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- service rows are untyped
+export const isAssemblyHandled = (s: any) =>
+  !s.pending && (
+    s.ready === false || s.ready === 0 ||
+    !!s.initialTest_pass || !!s.initialTest_fail ||
+    String(s.state || '').toUpperCase() === 'COMPLETED'
+  );
 
-export default function StopBody({ item, stopID, reloadList, navigateToReport}) {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const assemblyName = (s: any, i: number) =>
+  s.pending ? 'New assembly (not uploaded yet)' : `SN# ${s.serial_number || `Assembly ${i + 1}`}${s.location ? ` · ${titleCase(s.location)}` : ''}`;
+
+export default function StopBody({ item, stopID, navigateToReport, onBack }) {
   const [activeTab, setActiveTab] = useState('Assemblies');
-  const [completed, setCompleted] = useState(false);
+  const [completed, setCompleted] = useState(item?.status?.toUpperCase() === "COMPLETED");
   const [openConfirmDialog, setOpenConfirmDialog] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
 
   const [myBilling, setMyBilling] = useState(null);
   const [myInvoice, setMyInvoice] = useState(null);
   const [myLines, setMyLines] = useState([]);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [services, setServices] = useState<any[]>([]);
 
-  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(true); // saved data shown, server answer pending
   const [loadingItems, setLoadingItems] = useState(false);
   const [completing, setCompleting] = useState(false);
-
-  const [showConfetti, setShowConfetti] = useState(false);
-
-  const triggerConfetti = () => {
-    setShowConfetti(true);
-    setTimeout(() => setShowConfetti(false), 2500); // Stop after ~2.5s
-  };
+  const [celebrate, setCelebrate] = useState(false);
 
   // ---------------- LOADERS ----------------
   const loadBilling = async () => {
-    let cached = await getBilling(item.invoiceID);
+    const cached = await getBilling(item.invoiceID);
     setMyBilling(cached);
     if (cached) return cached;
     if (!navigator.onLine) return;
     try {
-      let bill = await requestBilling(item.invoiceID)
-      bill.invoiceID =  item.invoiceID
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- billing rows are untyped
+      const bill: any = await requestBilling(item.invoiceID)
+      bill.invoiceID = item.invoiceID
       setMyBilling(bill);
       createItem(bill);
       return bill;
@@ -65,292 +75,261 @@ export default function StopBody({ item, stopID, reloadList, navigateToReport}) 
     }
   };
 
- const loadInvoice = async () => {
-  const cached = await getInvoice(item.invoiceID);
-  setMyInvoice(cached);
+  const loadInvoice = async () => {
+    const cached = await getInvoice(item.invoiceID);
+    setMyInvoice(cached);
 
-  // refresh from the server unless a local status change is still waiting to upload
-  if (!navigator.onLine || cached?.synced === false) return cached;
+    // refresh from the server unless a local status change is still waiting to upload
+    if (!navigator.onLine || cached?.synced === false) return cached;
 
-  try {
-    const data = await requestInvoice(item.invoiceID);
-    const stored = await createInvoice(data); // keeps the local copy if it has unsynced changes
-    setMyInvoice(stored ?? data);
-    return stored ?? data;
-  } catch (err) {
-    console.warn("Using saved invoice:", err);
-    return cached;
-  }
-};
+    try {
+      const data = await requestInvoice(item.invoiceID);
+      const stored = await createInvoice(data); // keeps the local copy if it has unsynced changes
+      setMyInvoice(stored ?? data);
+      return stored ?? data;
+    } catch (err) {
+      console.warn("Using saved invoice:", err);
+      return cached;
+    }
+  };
 
-// Show what this phone has right away, then refresh from the server.
-// A list with changes not uploaded yet (ready / not ready) is kept as is.
-// Assemblies added on this phone but not created yet are listed too.
-const loadServices = async () => {
-  const withPending = async (list) => [...(list || []), ...(await getPendingAssemblies(item.stopID))];
+  // Show what this phone has right away, then refresh from the server.
+  // A list with changes not uploaded yet (ready / not ready) is kept as is.
+  // Assemblies added on this phone but not created yet are listed too.
+  const loadServices = async () => {
+    const withPending = async (list) => [...(list || []), ...(await getPendingAssemblies(item.stopID))];
 
-  const cached = await getServices(item.stopID);
-  setServices(await withPending(cached?.list));
-  if (!navigator.onLine) return cached?.list;
-  try {
-    const data = await requestServices(item.stopID);
-    const stored = await createService(data, item.stopID);
-    setServices(await withPending(stored?.list ?? data));
-    return stored?.list ?? data;
-  } catch (err) {
-    console.warn("Using saved services:", err);
-    return cached?.list;
-  }
-};
-
-const loadItems = async () => {
-  setLoadingItems(true);
-  try {
-    const cached = await getLineItems(item.invoiceID);
-    setMyLines(cached?.list || []);
+    const cached = await getServices(item.stopID);
+    setServices(await withPending(cached?.list));
     if (!navigator.onLine) return cached?.list;
-    const data = await requestItems(item.invoiceID);
-    const stored = await addLineItems(data, item.invoiceID); // keeps unsynced local changes
-    setMyLines(stored?.list ?? data);
-    return stored?.list ?? data;
-  } catch (err) {
-    console.warn("Using saved line items:", err);
-  } finally {
-    setLoadingItems(false);
-  }
-};
+    try {
+      const data = await requestServices(item.stopID);
+      const stored = await createService(data, item.stopID);
+      setServices(await withPending(stored?.list ?? data));
+      return stored?.list ?? data;
+    } catch (err) {
+      console.warn("Using saved services:", err);
+      return cached?.list;
+    }
+  };
 
+  const loadItems = async () => {
+    setLoadingItems(true);
+    try {
+      const cached = await getLineItems(item.invoiceID);
+      setMyLines(cached?.list || []);
+      if (!navigator.onLine) return cached?.list;
+      const data = await requestItems(item.invoiceID);
+      const stored = await addLineItems(data, item.invoiceID); // keeps unsynced local changes
+      setMyLines(stored?.list ?? data);
+      return stored?.list ?? data;
+    } catch (err) {
+      console.warn("Using saved line items:", err);
+    } finally {
+      setLoadingItems(false);
+    }
+  };
 
-const loadReport = async (reportID) => {
-  const cached = await getReport(reportID);
-  if (cached) return cached;
-  if (!navigator.onLine) return;
-  const report = await requestReport(reportID);
-  const obj = { ...report };
-  createReport(obj, reportID);
-  return report;
-};
+  const loadReport = async (reportID) => {
+    const cached = await getReport(reportID);
+    if (cached) return cached;
+    if (!navigator.onLine) return;
+    const report = await requestReport(reportID);
+    createReport({ ...report }, reportID);
+    return report;
+  };
 
-const loadDevice = async (assemblyID) => {
-  const cached = await getAssembly(assemblyID);
-  if (cached) return cached;
-  if (!navigator.onLine) return;
-  const device = await requestAssembly(assemblyID);
-  const obj = { ...device };
-  createAssemblyItem(obj, assemblyID);
-  return device;
-};
+  const loadDevice = async (assemblyID) => {
+    const cached = await getAssembly(assemblyID);
+    if (cached) return cached;
+    if (!navigator.onLine) return;
+    const device = await requestAssembly(assemblyID);
+    createAssemblyItem({ ...device }, assemblyID);
+    return device;
+  };
 
   // ---------------- BACKGROUND CACHE ----------------
   useEffect(() => {
     services.forEach((serv) => {
+      if (serv.pending) return;
       loadReport(serv.testReportID).catch(() => {});
       loadDevice(serv.assemblyID).catch(() => {});
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [services]);
 
   // ---------------- INIT ----------------
+  // Saved data appears as each loader reads it; the screen never waits on the network.
   useEffect(() => {
-    async function init() {
-      await Promise.all([
-        loadBilling(),
-        loadInvoice(),
-        loadServices(),
-        loadItems(),
-      ]);
-      setLoading(false);
-    }
-
-    init();
-
-    if (item?.status?.toUpperCase() == "COMPLETED") {
-      setCompleted(true);
-    }
+    Promise.allSettled([loadBilling(), loadInvoice(), loadServices(), loadItems()])
+      .finally(() => setRefreshing(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ---------------- COMPLETE ----------------
+  const outstanding = services
+    .map((s, i) => ({ s, name: assemblyName(s, i) }))
+    .filter(({ s }) => !isAssemblyHandled(s));
+
+  const openComplete = () => {
+    setConfirmed(false);
+    setOpenConfirmDialog(true);
+  };
+
   const handleConfirmCompletion = async () => {
     if (!confirmed) return;
-
     setCompleting(true);
-
-    await updateStop(item);
-    await syncStops();
-    await reloadList?.();
-    triggerConfetti()
-
-    setCompleted(true);
-    setOpenConfirmDialog(false);
-    setCompleting(false);
+    try {
+      await updateStop(item);
+      setCompleted(true);
+      setOpenConfirmDialog(false);
+      setCelebrate(true);
+      setTimeout(() => setCelebrate(false), 1200);
+      toast(navigator.onLine ? 'Stop completed' : 'Stop completed — it will upload when you have signal');
+      syncStops().catch(() => {}); // uploads in the background
+    } catch (err) {
+      reportError(err, "Couldn't complete the stop. Try again.");
+    } finally {
+      setCompleting(false);
+    }
   };
 
   const tabs = [
-    { name: 'Details', 
-
-      content: <Details item={item} /> 
-    },
-    {
-      name: 'Assemblies',
-      content: (
-        <Assemblies
-          list={services as any} /* Assemblies.js is untyped: its `list = []` default infers never[] */
-          reloadServices={loadServices}
-          stopID={stopID}
-          addressID={item?.addressID || null}
-          navigateToReport = { navigateToReport }
-        />
-      ),
-    },
-    {
-      name: 'Invoice',
-      content: (
-        <Invoice
-          items={myLines}
-          billing={myBilling}
-          invoice={myInvoice}
-          loadingItems={loadingItems}
-          reloadItems={loadItems}
-          reload= { loadInvoice }
-          address={item}
-        />
-      ),
-    },
+    { name: 'Details', label: 'Details' },
+    { name: 'Assemblies', label: `Assemblies${services.length ? ` (${services.length})` : ''}` },
+    { name: 'Invoice', label: 'Invoice' },
   ];
 
-  if (loading) {
-    return (
-      <div className="pt-20 text-center bg-white min-h-screen">
-        <p className="text-gray-500 font-bold">Loading Stop...</p>
-        <WaterLoader />
-      </div>
-    );
-  }
-
   return (
-    <div id ="stop-content" className="h-screen overflow-y-clip flex flex-col w-full mx-auto bg-slate-800 text-slate-100">
-      {showConfetti && (
-        <div className="fixed inset-0 flex justify-center items-center pointer-events-none">
-          <Confetti
-            width={window.innerWidth * 0.8}     // narrower spread
-            height={window.innerHeight * 0.8}    // slightly shorter area
-            recycle={false}
-            numberOfPieces={400}
-            gravity={0.25}
-          />
+    <div id="stop-content" className="min-h-[100dvh] w-full bg-slate-100 text-slate-900">
+      {/* quick check mark after completing */}
+      {celebrate && (
+        <div className="pointer-events-none fixed inset-0 z-[85] flex items-center justify-center bg-green-700/20" aria-hidden>
+          <CheckCircle2 className="animate-pop-in h-28 w-28 rounded-full bg-white text-green-600 shadow-xl" />
         </div>
       )}
 
-      {/* ✅ COMPLETED BANNER */}
-      <div
-        className={`transition-all duration-500 overflow-hidden ${
-          completed ? "min-h-16 opacity-100" : "max-h-0 opacity-0"
-        }`}
-      >
-        <div className="bg-green-800 text-green-100 flex items-center justify-center gap-2 py-2 shadow">
-          <CheckCircle2 className="w-5 h-5" />
-          <span className="font-semibold">Stop Completed</span>
+      {/* HEADER + TABS (stay on top while scrolling) */}
+      <div className="sticky top-0 z-20 bg-slate-800 pt-safe text-white shadow">
+        <div className="flex items-center justify-between gap-2 px-2 pt-1">
+          <button type="button" onClick={onBack} className="flex min-h-12 items-center gap-1 rounded-xl px-2 text-base font-semibold active:bg-white/10">
+            <ChevronLeft className="h-6 w-6" aria-hidden /> Stops
+          </button>
+          <div className="flex items-center gap-2">
+            <UpdatingHint show={refreshing} label="" />
+            <SyncChip />
+          </div>
+        </div>
+
+        <div className="flex items-start justify-between gap-3 px-4 pb-3 pt-1">
+          <div className="min-w-0">
+            <h1 className="text-lg font-bold leading-tight">{item.location_name}</h1>
+            <p className="mt-0.5 text-sm text-slate-200">
+              {titleCase(item.street)}, {titleCase(item.city)} {item.state} {item.zipcode}
+            </p>
+          </div>
+          {completed ? (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-green-600 px-3 py-2 text-sm font-semibold">
+              <CheckCircle2 className="h-4 w-4" aria-hidden /> Completed
+            </span>
+          ) : (
+            <Button variant="success" size="lg" className="shrink-0" onClick={openComplete}>
+              Complete
+            </Button>
+          )}
+        </div>
+
+        <div role="tablist" aria-label="Stop sections" className="flex bg-slate-700">
+          {tabs.map((tab) => (
+            <button
+              key={tab.name}
+              role="tab"
+              aria-selected={activeTab === tab.name}
+              onClick={() => setActiveTab(tab.name)}
+              className={`min-h-12 flex-1 border-b-4 text-sm font-semibold transition ${
+                activeTab === tab.name ? 'border-white bg-slate-100 text-slate-900' : 'border-transparent text-slate-100'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* 🔒 STICKY HEADER */}
-      <div className="sticky top- z-20 bg-transparent border-b px-4 py-3 flex items-start justify-between">
+      {/* CONTENT */}
+      <div id="tab-content" role="tabpanel" className="p-3 pb-safe">
+        {activeTab === 'Details' && <Details item={item} />}
 
-        {/* ADDRESS */}
-        <div>
-          <h1 className="text-lg font-bold leading-tight">
-            {item.location_name}
-          </h1>
-          <p className="text-xs text-slate-200 mt-1">
-            {item.street}<br />
-            {item.city}, {item.state} {item.zipcode}
-          </p>
-        </div>
+        {activeTab === 'Assemblies' && (
+          services.length === 0 && refreshing ? (
+            <SkeletonCards count={2} />
+          ) : (
+            <Assemblies
+              list={services}
+              reloadServices={loadServices}
+              stopID={stopID}
+              addressID={item?.addressID || null}
+              navigateToReport={navigateToReport}
+            />
+          )
+        )}
 
-        {/* COMPLETE BUTTON */}
-        {!completed && (
-          <button
-            onClick={() => setOpenConfirmDialog(true)}
-            className="shrink-0 bg-green-700 text-white px-5 py-7 rounded-lg text-sm shadow active:scale-95 transition"
-          >
-            Complete
-          </button>
+        {activeTab === 'Invoice' && (
+          myInvoice ? (
+            <Invoice
+              items={myLines}
+              billing={myBilling}
+              invoice={myInvoice}
+              loadingItems={loadingItems}
+              reloadItems={loadItems}
+              reload={loadInvoice}
+              address={item}
+            />
+          ) : refreshing ? (
+            <SkeletonCards count={2} />
+          ) : (
+            <p className="rounded-2xl bg-white p-6 text-center text-sm text-slate-700">
+              The invoice isn&apos;t saved on this phone. Open this stop with signal to download it.
+            </p>
+          )
         )}
       </div>
 
-      {/* 🔒 STICKY TABS */}
-      <div className="sticky top-[72px] z-10 bg-slate-500 text-slate-100 flex border-b border-pink-500">
-        {tabs.map((tab) => (
-          <button
-            key={tab.name}
-            onClick={() => setActiveTab(tab.name)}
-            className={`flex-1  text-slate-800 py-2 text-sm transition ${
-              activeTab === tab.name
-                ? "bg-slate-200 font-bold"
-                : " bg-white"
-            }`}
-          >
-            {tab.name}
-          </button>
-        ))}
-      </div>
-
-      {/* 📜 SCROLLABLE CONTENT */}
-      <div id ="tab-content"className="flex-1 overflow-y-auto bg-slate-100 p-3 px-3 pb-500">
-        {tabs.find((t) => t.name === activeTab)?.content}
-      </div>
-
-      {/* CONFIRM DIALOG */}
-      <Dialog
+      {/* CONFIRM COMPLETION */}
+      <ConfirmDialog
         open={openConfirmDialog}
-        onClose={() => setOpenConfirmDialog(false)}
-        className="relative z-50">
-        
-        <div className="fixed inset-0 bg-black/30" />
-
-        <div className="fixed inset-0 flex items-center justify-center p-4 text-black">
-          <Dialog.Panel className="bg-white rounded-2xl shadow-xl w-full max-w-sm p-6">
-
-            <div className="flex justify-between mb-3">
-              <Dialog.Title className="font-semibold">
-                Confirm Completion
-              </Dialog.Title>
-              <button onClick={() => setOpenConfirmDialog(false)}>
-                <X className="w-5 h-5 text-slate-800" />
-              </button>
-            </div>
-
-            <label className="flex items-start gap-2 text-sm mb-4">
-              <input
-                type="checkbox"
-                checked={confirmed}
-                onChange={() => setConfirmed(!confirmed)}
-                className="mt-1"
-              />
-              I confirm the invoice is correct.
-            </label>
-
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setOpenConfirmDialog(false)}
-                className="px-3 py-2 text-sm bg-slate-200 rounded-lg"
-              >
-                Cancel
-              </button>
-
-              <button
-                onClick={handleConfirmCompletion}
-                disabled={!confirmed}
-                className="px-3 py-2 text-sm bg-green-600 text-white rounded-lg disabled:bg-gray-300 disabled:text-gray-900"
-              >
-                {completing ? "Completing..." : "Complete"}
-              </button>
-            </div>
-
-          </Dialog.Panel>
-        </div>
-      </Dialog>
-
-
+        title="Complete this stop?"
+        tone={outstanding.length ? 'warning' : 'success'}
+        confirmLabel={outstanding.length ? 'Complete anyway' : 'Complete stop'}
+        confirmDisabled={!confirmed}
+        busy={completing}
+        onConfirm={handleConfirmCompletion}
+        onCancel={() => setOpenConfirmDialog(false)}
+      >
+        {outstanding.length > 0 && (
+          <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3">
+            <p className="flex items-center gap-1 font-semibold text-amber-900">
+              <AlertTriangle className="h-4 w-4" aria-hidden />
+              {outstanding.length} {outstanding.length === 1 ? 'assembly has' : 'assemblies have'} no result
+            </p>
+            <p className="mt-1 text-sm text-amber-900">Test them or mark them not ready first:</p>
+            <ul className="mt-2 space-y-1">
+              {outstanding.map(({ s, name }) => (
+                <li key={s.serviceID ?? s.assemblyID ?? name} className="text-sm text-slate-900">• {name}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <label className="flex min-h-11 items-center gap-3 text-base">
+          <input
+            type="checkbox"
+            checked={confirmed}
+            onChange={() => setConfirmed(!confirmed)}
+            className="h-6 w-6 accent-slate-800"
+          />
+          I checked the invoice is correct.
+        </label>
+      </ConfirmDialog>
     </div>
   );
 }

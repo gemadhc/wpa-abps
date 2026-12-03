@@ -18,6 +18,8 @@ export type ReportContextType = {
   restoredAt: number | null;         // when the restored draft was written
   discardDraft: () => Promise<void>; // back to the last saved report
   clearDraft: () => Promise<void>;   // after a successful Save
+  /** entries not saved to the report yet (typed now, or a restored draft) */
+  hasUnsaved: boolean;
 };
 
 export const ReportContext = createContext<ReportContextType | null>(null);
@@ -107,8 +109,14 @@ export function ReportProvider({ initialReport, initialDevice, children }: { ini
     setFormData(merge(report, device));
   };
 
+  const [edited, setEdited] = useState(false); // changed since opened / last saved
+
   const updateField = (name: string, value: any) => {
+    if (!name) return;
+    // focusing a field re-sends its value: not an edit
+    if (latest.current?.[name] === value) return;
     dirty.current = true;
+    setEdited(true);
     setFormData(prev => ({
       ...prev,
       [name]: value
@@ -118,6 +126,7 @@ export function ReportProvider({ initialReport, initialDevice, children }: { ini
   const clearDraft = useCallback(async () => {
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
     dirty.current = false;
+    setEdited(false);
     setRestoredAt(null);
     // a write still in progress must not bring the draft back after Save
     await writing.current?.catch(() => {});
@@ -131,7 +140,7 @@ export function ReportProvider({ initialReport, initialDevice, children }: { ini
   }, [clearDraft]);
 
   return (
-    <ReportContext.Provider value={{ formData, updateField, loadReport, reportID, restoredAt, discardDraft, clearDraft }}>
+    <ReportContext.Provider value={{ formData, updateField, loadReport, reportID, restoredAt, discardDraft, clearDraft, hasUnsaved: edited || restoredAt != null }}>
       {ready ? children : null}
     </ReportContext.Provider>
   );

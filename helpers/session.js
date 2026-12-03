@@ -1,27 +1,35 @@
 'use client';
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
+import { getAccessToken, getStoredUser, storeTokens, storeUser, migrateLegacySession } from '../lib/auth';
+import { logout } from '../actions/session';
+
+// -------------------------------------------------------
+// Who is signed in on this phone.
+//
+// Storage is owned by lib/auth.tsx (jwtToken, refreshToken, user); this
+// provider only mirrors the user into React state and does the routing:
+//   not signed in            -> /login
+//   still on a temp password -> /reset
+//   signed in                -> away from /login and /reset
+// Sign in / out only through signIn() and signOut() so storage and state
+// never disagree.
+// -------------------------------------------------------
 
 const SessionContext = createContext();
 
 export const SessionProvider = ({ children }) => {
-  const [session, setSession] = useState(null);
-  const [loading, setLoading] = useState(true)
-  
+  const [user, setUser] = useState(null);
+  const [loading, setLoading] = useState(true);
+
   const router = useRouter();
   const pathname = usePathname();
 
-  // Load saved session on mount
+  // Load the saved sign-in on mount
   useEffect(() => {
-    const storedSession = localStorage.getItem('session');
-    if (storedSession) {
-      try {
-        const parsed = JSON.parse(storedSession);
-        if (parsed) setSession(parsed);
-      } catch (e) {
-        console.error('Invalid session in storage');
-      }
-    }
+    migrateLegacySession();
+    const storedUser = getStoredUser();
+    if (getAccessToken() && storedUser) setUser(storedUser);
     setLoading(false);
   }, []);
 
@@ -29,41 +37,35 @@ export const SessionProvider = ({ children }) => {
   useEffect(() => {
     if (loading) return;
 
-    if (session) {
-
-      console.log("initial session: ", session, session.token)
-      if( session.token == undefined){
-        localStorage.removeItem('session');
-        router.push('/login');
-      }
-      console.log( "This is the session: ", session)
-      if( !session?.user?.account_activated ){
-        console.log("resetting")
-        router.push('/reset')
-      }
-      // Only redirect to /dispatch if not already there
-      if (pathname === '/login'){
-        router.push('/');
-      } 
-    } else {
-      // If not logged in, redirect to /login (except when already there)
-      if (pathname !== '/login') router.push('/login');
+    if (!user) {
+      if (pathname !== '/login') router.replace('/login');
+      return;
     }
-
-  }, [session, pathname, router, loading]);
-  
-
-  // When session changes, update localStorage
-  useEffect(() => {
-    if (session) {
-      localStorage.setItem('session', JSON.stringify(session));
-    } else {
-      localStorage.removeItem('session');
+    if (!user.account_activated) {
+      if (pathname !== '/reset') router.replace('/reset');
+      return;
     }
-  }, [session]);
+    if (pathname === '/login' || pathname === '/reset') router.replace('/');
+  }, [user, pathname, router, loading]);
+
+  /** Store a login response ({ token, refreshToken?, user }) - from /session or a password change. */
+  const signIn = useCallback((data) => {
+    storeTokens(data.token, data.refreshToken);
+    storeUser(data.user);
+    setUser(data.user);
+  }, []);
+
+  /** Revoke this phone's login on the server (when reachable) and forget it here. */
+  const signOut = useCallback(async () => {
+    await logout();
+    setUser(null);
+  }, []);
+
+  // `session` kept for the screens that only check whether someone is signed in
+  const session = user ? { user } : null;
 
   return (
-    <SessionContext.Provider value={{ session, setSession, loading }}>
+    <SessionContext.Provider value={{ session, user, loading, signIn, signOut }}>
       {children}
     </SessionContext.Provider>
   );

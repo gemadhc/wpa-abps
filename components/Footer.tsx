@@ -1,125 +1,51 @@
 'use client'
 import { useRouter, usePathname } from 'next/navigation';
-import { Home, Layers, LogOut } from 'lucide-react';
-import { useSession } from '../helpers/session';
-import { useEffect, useState } from 'react';
-import { logout } from '../actions/session';
+import { ListChecks, Menu } from 'lucide-react';
 import { useView } from '@/contexts/ViewContext';
 
+// Bottom navigation: the day's stops and "More" (addresses, gauge, files, sign out).
+// Signing out lives on the More page, behind a confirmation - not one tap away here.
 export default function Footer(){
 	const router = useRouter();
 	const pathname = usePathname();
-	const [show, setShow] = useState(false);
-	const [isLoggingOut, setIsLoggingOut] = useState(false);
+	const { view, setView } = useView();
 
-	const { view } = useView();
-	const { session, setSession, loading } = useSession();
+	if (pathname.includes('/login') || pathname.includes('/reset')) return null;
+	if (pathname === '/' && (view.type === 'stop' || view.type === 'report')) return null;
 
-	const handleDispatch = () => {
-		if (isLoggingOut) return;
-		router.push('/');
-	};
-
-	const handleMore = () => {
-		if (isLoggingOut) return;
-		router.push('/more');
-	};
-
-	const handleLogout = async () => {
-		if (isLoggingOut) return; // 🚫 prevent double click
-
-		try {
-			setIsLoggingOut(true);
-			await logout();
-			localStorage.removeItem('session');
-			setSession(null);
-			setIsLoggingOut(false);
-			router.push('/login');
-
-		} catch (err) {
-			console.error('Logout error:', err);
-			setIsLoggingOut(false); // allow retry if failed
-		}
-	}
-
-	useEffect(() => {
-		if(loading) return
-			
-		if (!session) router.push('/login');
-	}, [session, router, loading]);
-
-
-	useEffect(()=>{
-		if (pathname.includes('/login') || pathname.includes('/reset')) {
-			setShow(false);
-		} else {
-			setShow(true);
-		}
-	}, [pathname]);
-
-	const isActive = (path: string) => pathname === path;
-
-	const hideFooter = view.type === 'stop' || view.type === 'report';
+	const items = [
+		{
+			label: 'Stops',
+			Icon: ListChecks,
+			active: pathname === '/',
+			onClick: () => (pathname === '/' ? setView({ type: 'list' }) : router.push('/')),
+		},
+		{ label: 'More', Icon: Menu, active: pathname === '/more', onClick: () => router.push('/more') },
+	];
 
 	return (
-		<div>
-			{!hideFooter && show && (
-				<div className="fixed bottom-0 left-0 right-0 z-50 bg-slate-100 border-t border-gray-200 flex justify-around items-center h-25 shadow-md">
-
-					{/* Dispatch */}
+		<nav
+			aria-label="Main"
+			className="fixed bottom-0 left-0 right-0 z-50 border-t border-slate-200 bg-white shadow-[0_-2px_8px_rgba(0,0,0,0.06)]"
+			style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+		>
+			<div className="flex h-[var(--footer-h)] items-stretch">
+				{items.map(({ label, Icon, active, onClick }) => (
 					<button
-						onClick={handleDispatch}
-						disabled={isLoggingOut}
-						className={`flex flex-col items-center justify-center h-full w-full px-4 py-1 rounded-md transition ${
-							isActive('/')
-								? 'bg-slate-200 text-pink-700'
-								: 'text-gray-700 hover:text-blue-600 hover:bg-gray-100'
-						} ${isLoggingOut ? 'opacity-50 cursor-not-allowed' : ''}`}
-					>
-						<Home className="w-5 h-5 mb-0.5" />
-						<span className="text-xs font-medium">Dispatch</span>
-					</button>
-
-					{/* More */}
-					<button
-						onClick={handleMore}
-						disabled={isLoggingOut}
-						className={`flex flex-col items-center justify-center h-full w-full px-4 py-1 rounded-md transition ${
-							isActive('/more')
-								? 'bg-slate-200 text-pink-700'
-								: 'text-gray-700 hover:text-blue-600 hover:bg-gray-100'
-						} ${isLoggingOut ? 'opacity-50 cursor-not-allowed' : ''}`}
-					>
-						<Layers className="w-5 h-5 mb-0.5" />
-						<span className="text-xs font-medium">More</span>
-					</button>
-
-					{/* Logout */}
-					<button
-						onClick={handleLogout}
-						disabled={isLoggingOut}
-						className={`flex flex-col items-center justify-center h-full w-full px-4 py-1 rounded-md transition ${
-							isLoggingOut
-								? 'text-gray-400 cursor-not-allowed'
-								: 'text-gray-700 hover:text-red-600 hover:bg-gray-100'
+						key={label}
+						type="button"
+						onClick={onClick}
+						aria-current={active ? 'page' : undefined}
+						className={`relative flex flex-1 flex-col items-center justify-center gap-0.5 text-sm font-medium ${
+							active ? 'text-slate-900' : 'text-slate-600'
 						}`}
 					>
-						{isLoggingOut ? (
-							<>
-								{/* simple spinner */}
-								<div className="w-5 h-5 mb-0.5 border-2 border-gray-400 border-t-transparent rounded-full animate-spin"></div>
-								<span className="text-xs font-medium">Logging out...</span>
-							</>
-						) : (
-							<>
-								<LogOut className="w-5 h-5 mb-0.5" />
-								<span className="text-xs font-medium">Logout</span>
-							</>
-						)}
+						{active && <span className="absolute top-0 h-1 w-12 rounded-b-full bg-slate-800" aria-hidden />}
+						<Icon className="h-6 w-6" aria-hidden />
+						{label}
 					</button>
-
-				</div>
-			)}
-		</div>
+				))}
+			</div>
+		</nav>
 	);
 }

@@ -1,77 +1,20 @@
-import { getToken as getAuthToken } from './session.js'; // helper to get JWT
-import { authFetch } from '../lib/auth';
+import { apiRequest } from '../lib/api';
 const server = process.env.SERVER;
 
-/**
- * Generic fetch wrapper to include JWT
- */
-// login token + automatic renewal (lib/auth.tsx)
-const fetchWithJWT = (url, options = {}) => authFetch(url, options);
+// Failures reject with an ApiError (lib/api.ts).
 
-// ---- API calls ---- //
-const requestFetch = (id) =>
-  fetchWithJWT(`${server}/stop?` + new URLSearchParams({ id }));
+export const requestStop = (id) =>
+  apiRequest(`${server}/stop?` + new URLSearchParams({ id }), { fallback: "Couldn't load the stop" });
 
-const updateFetch = (obj) =>
-  fetchWithJWT(`${server}/stop`, {
-    method: 'PUT',
-    body: JSON.stringify(obj),
-  });
-
-const servicesFetch = (id) =>
-  fetchWithJWT(`${server}/stop/services?` + new URLSearchParams({ id }));
-
-const completeFetch = (id) =>
-  fetchWithJWT(`${server}/stop/complete`, {
-    method: 'PUT',
-    body: JSON.stringify({ stopID: id }),
-  });
-
-// ---- Exported async functions ---- //
-export const requestStop = async (id) => {
-  try {
-    const response = await requestFetch(id);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.message || 'Failed to fetch stop');
-    return data;
-  } catch (err) {
-    console.error('requestStop error:', err);
-    throw err;
-  }
-};
-
-export const updateStop = async (obj) => {
-  try {
-    const response = await updateFetch(obj);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.message || 'Failed to update stop');
-    return data;
-  } catch (err) {
-    console.error('updateStop error:', err);
-    throw err;
-  }
-};
+export const updateStop = (obj) =>
+  apiRequest(`${server}/stop`, { method: 'PUT', body: obj, fallback: "Couldn't update the stop" });
 
 export const requestServices = async (id) => {
-  try {
-    const response = await servicesFetch(id);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.message || 'Failed to fetch services');
-    return data.list;
-  } catch (err) {
-    console.error('requestServices error:', err);
-    throw err;
-  }
+  const data = await apiRequest(`${server}/stop/services?` + new URLSearchParams({ id }), {
+    fallback: "Couldn't load the services",
+  });
+  return data.list;
 };
 
-export const completeStop = async (id) => {
-  try {
-    const response = await completeFetch(id);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.message || 'Failed to complete stop');
-    return data;
-  } catch (err) {
-    console.error('completeStop error:', err);
-    throw err;
-  }
-};
+export const completeStop = (id) =>
+  apiRequest(`${server}/stop/complete`, { method: 'PUT', body: { stopID: id }, fallback: "Couldn't complete the stop" });

@@ -1,289 +1,55 @@
 // features/actions/employee.js
 
-import { getToken as getAuthToken } from './session.js'; 
-import { authFetch } from '../lib/auth';
+import { apiRequest } from '../lib/api';
 const server = process.env.OFFICE;
 
+// Each one resolves with the server's data, or rejects with an ApiError
+// (lib/api.ts) whose message can be shown to the user.
 
+export const fetchEmployeesAPI = () =>
+  apiRequest(`${server}/employee/list`, { fallback: "Failed to fetch employees" });
 
-// login token + automatic renewal (lib/auth.tsx)
-const fetchWithJWT = (url, options = {}) => authFetch(url, options);
+export const fetchEmployeeByIdAPI = (id) =>
+  apiRequest(`${server}/employee?${new URLSearchParams({ id })}`, { fallback: "Failed to fetch employee" });
 
-// ---- Requests ----
+export const updateEmployeeAPI = (id, obj) =>
+  apiRequest(`${server}/employee`, { method: "PUT", body: { id, obj }, fallback: "Failed to update employee" });
 
-const newPassword = (newpassword) =>
-  fetchWithJWT(`${server}/employee/password`, {
+export const deleteEmployeeAPI = (id) =>
+  apiRequest(`${server}/employee?${new URLSearchParams({ id })}`, { method: "DELETE", fallback: "Failed to delete employee" });
+
+export const createNewEmployee = async (obj) =>
+  (await apiRequest(`${server}/employee`, { method: "POST", body: { obj }, fallback: "Failed to create employee" })).id;
+
+export const deactivateMe = (id) =>
+  apiRequest(`${server}/employee/deactivate`, { method: "POST", body: { id }, fallback: "Failed to deactivate employee" });
+
+export const activateMe = (id) =>
+  apiRequest(`${server}/employee/activate`, { method: "POST", body: { id }, fallback: "Failed to activate employee" });
+
+export const resetEmployeePassword = (id) =>
+  apiRequest(`${server}/employee/reset`, { method: "POST", body: { id }, fallback: "Failed to reset password" });
+
+export const requestCerts = async (id) =>
+  (await apiRequest(`${server}/employee/certification?${new URLSearchParams({ id })}`, { fallback: "Failed to fetch certifications" })).list;
+
+export const updateCertification = (obj) =>
+  apiRequest(`${server}/employee/certification`, { method: "PUT", body: obj, fallback: "Failed to update certification" });
+
+export const createCertification = (obj) =>
+  apiRequest(`${server}/employee/certification`, { method: "POST", body: obj, fallback: "Failed to create certification" });
+
+export const removeCertification = (id) =>
+  apiRequest(`${server}/employee/certification`, { method: "DELETE", body: { id }, fallback: "Failed to remove certification" });
+
+/** Resolves with { success, user, token, refreshToken? } - a fresh login for this phone. */
+export const updatePassword = (newpassword) =>
+  apiRequest(`${server}/employee/password`, {
     method: "PUT",
-    body: JSON.stringify({ newpassword }),
-    credentials: "include",
+    // the server signs out every other device; ask for a new refresh token for this one
+    body: { newpassword, wantRefreshToken: true },
+    fallback: "Could not save the new password. Please try again.",
   });
 
-const isActivated = () =>
-  fetchWithJWT(`${server}/employee/isActivated`, {
-    method: "GET",
-    credentials: "include",
-  });
-
-// GET all employees
-const requestAll = () =>
-  fetchWithJWT(`${server}/employee/list`, {
-    method: "GET",
-  });
-
-const getCerts = (id) =>
-  fetchWithJWT(
-    `${server}/employee/certification?${new URLSearchParams({ id })}`,
-    {
-      method: "GET",
-    }
-  );
-
-const updateCert = (obj) =>
-  fetchWithJWT(`${server}/employee/certification`, {
-    method: "PUT",
-    body: JSON.stringify(obj),
-  });
-
-const createCert = (obj) =>
-  fetchWithJWT(`${server}/employee/certification`, {
-    method: "POST",
-    body: JSON.stringify(obj),
-  });
-
-const removeCert = (id) =>
-  fetchWithJWT(`${server}/employee/certification`, {
-    method: "DELETE",
-    body: JSON.stringify({ id }),
-  });
-
-// GET single employee
-const requestOne = (id) =>
-  fetchWithJWT(`${server}/employee?${new URLSearchParams({ id })}`, {
-    method: "GET",
-  });
-
-// PUT update employee
-const updateReq = (id, obj) =>
-  fetchWithJWT(`${server}/employee`, {
-    method: "PUT",
-    credentials: "include",
-    body: JSON.stringify({ id, obj }),
-  });
-
-// DELETE employee
-const deleteReq = (id) =>
-  fetchWithJWT(`${server}/employee?${new URLSearchParams({ id })}`, {
-    method: "DELETE",
-    credentials: "include",
-  });
-
-// POST create employee
-const createNew = (obj) =>
-  fetchWithJWT(`${server}/employee`, {
-    method: "POST",
-    credentials: "include",
-    body: JSON.stringify({ obj }),
-  });
-
-const deactivate = (id) =>
-  fetchWithJWT(`${server}/employee/deactivate`, {
-    method: "POST",
-    credentials: "include",
-    body: JSON.stringify({ id }),
-  });
-
-const activate = (id) =>
-  fetchWithJWT(`${server}/employee/activate`, {
-    method: "POST",
-    credentials: "include",
-    body: JSON.stringify({ id }),
-  });
-
-const reset = (id) =>
-  fetchWithJWT(`${server}/employee/reset`, {
-    method: "POST",
-    body: JSON.stringify({ id }),
-  });
-// ---- Action Functions ----
-
-
-// Fetch all employees
-export const fetchEmployeesAPI = async () => {
-  try {
-    const response = await requestAll();
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.message || "Failed to fetch employees");
-    return data;
-  } catch (err) {
-    throw err;
-  }
-};
-
-// Fetch by ID
-export const fetchEmployeeByIdAPI = async (id) => {
-  try {
-    const response = await requestOne(id);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.message || "Failed to fetch employee");
-    return data;
-  } catch (err) {
-    throw err;
-  }
-};
-
-// Update
-export const updateEmployeeAPI = async (id, obj) => {
-  try {
-    const response = await updateReq(id, obj);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.message || "Failed to update employee");
-    return data;
-  } catch (err) {
-    throw err;
-  }
-};
-
-// Delete
-export const deleteEmployeeAPI = async (id) => {
-  try {
-    const response = await deleteReq(id);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.message || "Failed to delete employee");
-    return data;
-  } catch (err) {
-    throw err;
-  }
-};
-
-export const createNewEmployee = async (obj) => {
-  return new Promise(async( resolve, reject) =>{
-    try {
-      const response = await createNew(obj);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Failed to delete employee");
-      resolve( data.id) ;
-    } catch (err) {
-      throw err;
-    }
-  }) 
-}
-export const deactivateMe = (id) =>{
-  return new Promise(async( resolve, reject) =>{
-    try {
-      const response = await deactivate(id);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Failed to delete employee");
-      resolve( data) ;
-    } catch (err) {
-      throw err;
-    }
-  }) 
-}
-export const activateMe = (id) =>{
-  return new Promise(async( resolve, reject) =>{
-    try {
-      const response = await activate(id);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Failed to delete employee");
-      resolve( data) ;
-    } catch (err) {
-      throw err;
-    }
-  }) 
-}
-export const resetEmployeePassword = (id)=> {
-  return new Promise(async( resolve, reject) =>{
-    try {
-      const response = await reset(id);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Failed to delete employee");
-      resolve( data) ;
-    } catch (err) {
-      throw err;
-    }
-  }) 
-
-}
-
-export const requestCerts = (id) => {
-  return new Promise(async( resolve, reject) =>{
-    try {
-      const response = await getCerts(id);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Failed to delete employee");
-      resolve( data.list) ;
-    } catch (err) {
-      throw err;
-    }
-  }) 
-}
-
-export const updateCertification = (obj) => {
-  return new Promise(async( resolve, reject) =>{
-    try {
-      const response = await updateCert(obj);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Failed to delete employee");
-      resolve( data) ;
-    } catch (err) {
-      throw err;
-    }
-  }) 
-}
-
-export const createCertification = (obj) => {
-  return new Promise(async( resolve, reject) =>{
-    try {
-      const response = await createCert(obj);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Failed to delete employee");
-      resolve( data) ;
-    } catch (err) {
-      throw err;
-    }
-  }) 
-}
-
-export const removeCertification = (id) => {
-  return new Promise(async( resolve, reject) =>{
-    try {
-      const response = await removeCert(id);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Failed to delete employee");
-      resolve( data) ;
-    } catch (err) {
-      throw err;
-    }
-  }) 
-}
-
-export const updatePassword = (newpassword) => {
-  return new Promise(async( resolve, reject) =>{
-    try {
-      const response = await newPassword(newpassword);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Failed to delete employee");
-      resolve( data) ;
-    } catch (err) {
-      throw err;
-    }
-  }) 
-}
-
-export const requestIfActivated = () => {
-  return new Promise(async( resolve, reject) =>{
-    try {
-      const response = await isActivated();
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Failed to delete employee");
-      resolve( data) ;
-    } catch (err) {
-      throw err;
-    }
-  }) 
-}
-
-
-
-
-
+export const requestIfActivated = () =>
+  apiRequest(`${server}/employee/isActivated`, { fallback: "Failed to check the account" });

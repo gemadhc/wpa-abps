@@ -1,45 +1,18 @@
-import { getToken as getAuthToken} from './session.js'; // helper from previous step
-import { authFetch } from '../lib/auth';
+import { apiRequest } from '../lib/api';
 const server = process.env.SERVER;
 
-/**
- * Generic fetch wrapper to include JWT
- */
-// login token + automatic renewal (lib/auth.tsx)
-const fetchWithJWT = (url, options = {}) => authFetch(url, options);
-
-// ---- API calls ---- //
-
-const request = (date) =>
-  fetchWithJWT(`${server}/dispatch?` + new URLSearchParams({ date }));
-
-const bins = (date) =>
-  fetchWithJWT(`${server}/dispatch/bins?` + new URLSearchParams({ date }));
+// Failures reject with an ApiError (lib/api.ts).
 
 export const requestDispatch = async (date) => {
-  try {
-    const response = await request(date);
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data.message || "Failed to fetch dispatch");
-    }
-    return data.list;
-  } catch (err) {
-    console.error("requestDispatch error:", err);
-    throw err;
-  } 
-}
+  const data = await apiRequest(`${server}/dispatch?` + new URLSearchParams({ date }), {
+    fallback: "Couldn't load the dispatch list",
+  });
+  return data.list;
+};
 
 export const requestBins = async (date) => {
-  try {
-    const response = await bins(date);
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data.message || "Failed to fetch bins");
-    }
-    return data.list;
-  } catch (err) {
-    console.error("requestBins error:", err);
-    throw err;
-  } 
-}
+  const data = await apiRequest(`${server}/dispatch/bins?` + new URLSearchParams({ date }), {
+    fallback: "Couldn't load the bins",
+  });
+  return data.list;
+};

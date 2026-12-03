@@ -1,204 +1,81 @@
 'use client'
 
-import Link from 'next/link'
 import { useEffect, useRef } from 'react'
 import StopList from "./offline/page.tsx"
 import StopComponent from "@/offlineComponents/stop.tsx"
 import ReportComponent from "@/offlineComponents/report.tsx"
-import { useView } from '@/contexts/ViewContext';
-import { SessionProvider, useSession } from '@/helpers/session';
-import WaterLoader from "@/components/WaterLoader"
+import { useView, View } from '@/contexts/ViewContext';
+import { useSession } from '@/helpers/session';
+import { SkeletonCards } from '@/components/ui';
 
+// The day's work in one page: stop list -> stop -> test report.
+// Screens are history entries (contexts/ViewContext.tsx), so the phone's back
+// button goes back one screen; the report asks before dropping unsaved entries.
 export default function Home() {
-  const { view, setView } = useView();
+  const { view, setView, goBack, restoreView } = useView();
   const { loading } = useSession();
   const touchStartX = useRef<number | null>(null);
-  const touchEndX = useRef<number | null>(null);
 
-  // -----------------------------------
-  // Restore Saved View
-  // -----------------------------------
+  // reopen on the screen the tester was on
   useEffect(() => {
-    const saved = localStorage.getItem('viewState');
-
-    if (saved) {
-      setView(JSON.parse(saved));
+    try {
+      const saved = localStorage.getItem('viewState');
+      if (saved) restoreView(JSON.parse(saved) as View);
+    } catch {
+      // nothing saved / unreadable: start on the list
     }
-  }, []);
+  }, [restoreView]);
 
-  // -----------------------------------
-  // Persist View State
-  // -----------------------------------
   useEffect(() => {
-    localStorage.setItem('viewState', JSON.stringify(view));
+    try { localStorage.setItem('viewState', JSON.stringify(view)); } catch { /* storage full / private mode */ }
   }, [view]);
 
-  // -----------------------------------
-  // Disable Native Browser Back Swipe
-  // In REPORT view only
-  // -----------------------------------
-  useEffect(() => {
-    if (view.type !== 'report') return;
+  const navigateToStop = (id: string | number) => setView({ type: 'stop', stopID: id });
 
-    const preventGesture = (e: TouchEvent) => {
+  const navigateToReport = (reportID: string | number, deviceID: string | number, stopID: string | number) =>
+    setView({ type: 'report', reportID, deviceID, stopID });
 
-      // detect left edge swipe
-      if (e.touches[0].clientX < 30) {
-        e.preventDefault();
-      }
-    };
-
-    document.addEventListener(
-      'touchstart',
-      preventGesture,
-      { passive: false }
-    );
-
-    return () => {
-      document.removeEventListener(
-        'touchstart',
-        preventGesture
-      );
-    };
-  }, [view.type]);
-
-  // -----------------------------------
-  // Navigation Helpers
-  // -----------------------------------
-  const navigateToStop = (id: string | number) => {
-    setView({
-      type: 'stop',
-      stopID: id
-    });
-  };
-
-  const navigateToReport = (
-    reportID: string | number,
-    deviceID: string | number, 
-    stopID: string | number
-  ) => {
-    setView({
-      type: 'report',
-      reportID,
-      deviceID, 
-      stopID
-    });
-  };
-
-  // -----------------------------------
-  // Swipe Handling
-  // -----------------------------------
+  // swipe right on a stop: back to the list (reports use their Back button)
   const handleTouchStart = (e: React.TouchEvent) => {
-    // Disable ALL custom swipe navigation in report view
-    if (view.type === 'report') {
-      return;
-    }
-
-    touchStartX.current = e.changedTouches[0].screenX;
+    touchStartX.current = view.type === 'stop' ? e.changedTouches[0].screenX : null;
   };
-
   const handleTouchEnd = (e: React.TouchEvent) => {
-
-    // Disable ALL custom swipe navigation in report view
-    if (view.type === 'report') {
-      return;
-    }
-
-    touchEndX.current = e.changedTouches[0].screenX;
-
-    if (
-      touchStartX.current === null ||
-      touchEndX.current === null
-    ) {
-      return;
-    }
-
-    const distance =
-      touchEndX.current - touchStartX.current;
-
-    const SWIPE_THRESHOLD = 75;
-
-    // -----------------------------------
-    // RIGHT SWIPE ONLY
-    // finger moves left -> right
-    // -----------------------------------
-    if (distance > SWIPE_THRESHOLD) {
-
-      // STOP -> LIST
-      if (view.type === 'stop') {
-        setView({ type: 'list' });
-      }
-    }
-
-    // LEFT SWIPE DISABLED
-
+    if (touchStartX.current === null) return;
+    const distance = e.changedTouches[0].screenX - touchStartX.current;
     touchStartX.current = null;
-    touchEndX.current = null;
+    if (distance > 90) goBack();
   };
 
   if (loading) {
     return (
-      <div className = "pt-30 bg-white h-screen"> 
-        <p className = "text-slate-500 font-bold text-center "> Loading Session </p>
-        <WaterLoader />
+      <div className="min-h-screen bg-slate-100 px-4 pt-header">
+        <SkeletonCards count={4} className="pt-4" />
       </div>
     );
   }
 
   return (
-    <div
-      onTouchStart={handleTouchStart}
-      onTouchEnd={handleTouchEnd}
-      className="w-full h-full"
-      style={{
-        overscrollBehaviorX:
-          view.type === 'report'
-            ? 'none'
-            : 'auto',
-
-        touchAction:
-          view.type === 'report'
-            ? 'pan-y'
-            : 'auto'
-      }}
-    >
+    <div onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd} className="h-full w-full">
       {view.type === 'stop' && (
         <StopComponent
+          key={`stop-${view.stopID}`}
           stopID={view.stopID}
-          onSelectStop={navigateToStop}
           navigateToReport={navigateToReport}
-          navigateToList={() =>
-            setView({ type: 'list' })
-          }
+          navigateToList={goBack}
         />
       )}
 
       {view.type === 'report' && (
         <ReportComponent
+          key={`report-${view.reportID}`}
           reportID={view.reportID}
           deviceID={view.deviceID}
-          stopID = {view.stopID }
+          stopID={view.stopID}
           onSelectStop={navigateToStop}
         />
       )}
 
-      {view.type === 'list' && (
-        <StopList
-          onSelectStop={(id) =>
-            setView({
-              type: 'stop',
-              stopID: id
-            })
-          }
-          onSelectReport={(rID, dID) =>
-            setView({
-              type: 'report',
-              reportID: rID,
-              deviceID: dID
-            })
-          }
-        />
-      )}
+      {view.type === 'list' && <StopList onSelectStop={navigateToStop} />}
     </div>
   );
 }

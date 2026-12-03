@@ -15,7 +15,7 @@ export default function Home() {
   const [redirecting, setRedirecting] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
 
-  const { setSession } = useSession();
+  const { signIn } = useSession();
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -37,33 +37,20 @@ export default function Home() {
     try {
       const data = await login(formData);
 
-      console.log("API response:", data);
-
       // Handle error response
-      if (!data.success) {
-        setErrorMessage(data.message) ;
+      if (!data?.success || !data.token) {
+        setErrorMessage(data?.message || "Sign in failed. Please try again.");
         return;
       }
       // Immediately blank page before redirect
       // prevents iOS swipe-back snapshot
       setRedirecting(true);
 
-      // Save session
-      setSession(data);
-
-      localStorage.setItem(
-        "session",
-        JSON.stringify(data)
-      );
-
-      // Small delay lets Safari capture
-      // the blank page instead of login form
-      /*setTimeout(() => {
-        window.location.replace('/');
-      }, 5000 );*/
+      // Save the sign-in; the session provider then routes to / (or /reset)
+      signIn(data);
 
     } catch (err) {
-      console.error("Login error:", err);
+      console.error("Login error:", err?.message);
 
       setErrorMessage(
         "An unexpected error occurred. Please try again."

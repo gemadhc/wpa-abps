@@ -1,9 +1,41 @@
 @import "tailwindcss";
 
+/* -------------------------------------------------------
+   App palette (use these Tailwind colors, nothing else):
+     primary  slate-800  #1e293b   main actions, headers, active tabs
+     success  green-700  #15803d   done / pass / complete
+     warning  amber-500  #f59e0b   needs attention, offline, not ready
+     danger   red-600    #dc2626   destructive actions, fail, errors
+   Text: slate-900 body, slate-600 secondary (never lighter on white).
+   Shared components: components/ui.tsx
+   ------------------------------------------------------- */
 :root {
   --background: #ffffff;
   --foreground: #171717;
+  /* fixed bars - screens pad their content with these (see .pt-header / .pb-footer) */
+  --header-h: 3.5rem;
+  --footer-h: 4rem;
 }
+
+/* space for the fixed header / bottom nav, including the phone's notch and home bar */
+.pt-header { padding-top: calc(var(--header-h) + env(safe-area-inset-top, 0px)); }
+.pb-footer { padding-bottom: calc(var(--footer-h) + env(safe-area-inset-bottom, 0px) + 1rem); }
+.pb-safe { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 1.5rem); }
+.pt-safe { padding-top: env(safe-area-inset-top, 0px); }
+
+/* visible keyboard / switch-control focus everywhere */
+:focus-visible {
+  outline: 3px solid #1e293b;
+  outline-offset: 2px;
+}
+
+/* a quick check mark when a stop is completed */
+@keyframes pop-in {
+  0% { transform: scale(0.6); opacity: 0; }
+  60% { transform: scale(1.08); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.animate-pop-in { animation: pop-in 350ms ease-out both; }
 
 @theme inline {
   --color-background: var(--background);
@@ -12,12 +44,9 @@
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
+/* The app is designed light-only (outdoor readability). A phone in dark mode
+   used to turn body text light grey on white cards; keep the light palette. */
+:root { color-scheme: light; }
 
 @font-face {
   font-family: 'goudyheapregular';
@@ -39,8 +68,8 @@
 
 body {
 
-  background: var(--background);
-  color: var(--foreground);
+  background: #f1f5f9;
+  color: #0f172a;
   font-family: Arial, Helvetica, sans-serif;
 
 }
@@ -66,15 +95,14 @@ h3{
   font-weight: 500;
   font-style: bold;
   padding-bottom: 2px;
-  border-bottom: solid;
-  border-bottom-width: 0.5;
+  border-bottom: 1px solid #cbd5e1;
 }
 h4{
   font-size:14.05px ;
   font-family: "oswald", sans-serif;
   font-weight: 500;
   font-style: normal;
-  color: teal;
+  color: #1e293b;
 }
 h5{
   font-size: 10.5px;

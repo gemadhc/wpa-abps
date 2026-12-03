@@ -1,123 +1,78 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useEffect } from "react";
 import { useNumberPad } from "../contexts/NumberPadContext";
 import { useReport } from "../contexts/ReportContext"
 
+// A pressure reading (PSID) typed with the number pad, with a Tight / Leaked
+// badge worked out from the breakpoint. Shows "—" until a reading is entered,
+// and a reading of 0 shows as 0.
 export default function InputWithLabel({
   labelName = "RPA1_psid",
   labelGreater = "Tight",
   labelLess = "Leaked",
   breakpoint = 1.0,
   dependents = [],
-  initialValues = null,
-  noKeyboard = false,
-  getTargetName = null,
-  onUpdate = (updated) => console.log("updated", updated),
+  heading = "",            // e.g. "Check #1" - shown on the number pad
 }) {
-  // 🔹 NUMBERPAD CONTEXT
   const { targetName, setTarget, fieldValue } = useNumberPad();
-  const {formData, updateField} = useReport(); 
+  const { formData, updateField } = useReport();
 
-  // 🔹 Primary numeric value
-  const [val, setVal] = useState('');
-  useEffect(()=>{
-    if(formData){
-      setVal(formData[labelName])
-    }
-  }, [formData])
+  const raw = formData?.[labelName];
+  const hasValue = raw !== '' && raw !== null && raw !== undefined && !Number.isNaN(Number(raw));
+  const active = targetName === labelName;
 
-  // ---------------------------------------------------------
-  // 🔹 CENTRAL logic for setting the number & dependent fields
-  // ---------------------------------------------------------
-  const applyDependents = (incoming: number | "") => {
-    let newVal = incoming === "" ? "" : Number(incoming);
-    if (newVal !== "" && isNaN(newVal)) newVal = 0;
-    setVal(newVal);
-    updateField(labelName, newVal);
-    dependents.map( (dep) =>{
-      updateField(dep.greaterThan, newVal >= breakpoint)
-      updateField(dep.lessThan, newVal < breakpoint )
-    })
+  const applyDependents = (incoming: string) => {
+    const num = parseFloat(incoming);
+    // stored as a number ("2." while typing is stored as 2; the pad shows "2.")
+    updateField(labelName, incoming === "" || Number.isNaN(num) ? "" : num);
+    const valid = incoming !== "" && !Number.isNaN(num);
+    dependents.forEach((dep) => {
+      updateField(dep.greaterThan, valid && num >= breakpoint);
+      updateField(dep.lessThan, valid && num < breakpoint);
+    });
   };
 
-  // ---------------------------------------------------------
-  // 🔹 When NumberPad updates this active field
-  // ---------------------------------------------------------
+  // number pad -> this reading
   useEffect(() => {
     if (targetName !== labelName) return;
-    const newVal =
-      fieldValue === "" || fieldValue === null
-        ? ""
-        : parseFloat(fieldValue);
-
-    applyDependents(newVal);
+    applyDependents(fieldValue ?? "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fieldValue, targetName]);
 
-  // ---------------------------------------------------------
-  // 🔹 When user manually types (if keyboard allowed)
-  // ---------------------------------------------------------
-  const handleChange = (e) => {
-    const raw = e.target.value.trim();
-    const numberVal = raw === "" ? "" : parseFloat(raw);
-    applyDependents(numberVal);
+  const select = () => {
+    setTarget(labelName, hasValue ? String(raw) : "", heading ? `${heading} · PSID` : "PSID");
   };
 
-  // ---------------------------------------------------------
-  // 🔹 Focus → Let NumberPad know what to write to
-  // ---------------------------------------------------------
-  const handleFocus = () => {
-    setTarget(labelName);
-    if (getTargetName) getTargetName(labelName);
-  };
-
-  // ---------------------------------------------------------
-  // 🔹 Inform parent of updates
-  // ---------------------------------------------------------
-  useEffect(() => {
-    onUpdate(formData);
-  }, [formData]);
-
-  // ---------------------------------------------------------
-  // 🔹 Tight / Leak UI Badge
-  // ---------------------------------------------------------
-  const tight = val !== "" && Number(val) >= breakpoint;
-
-  const commonClass = tight
-    ? "bg-green-200 text-green-900 border border-green-800"
-    : "bg-gray-200 text-gray-900 border border-gray-800";
+  const tight = hasValue && Number(raw) >= breakpoint;
+  const badge = !hasValue
+    ? { text: "—", cls: "bg-slate-100 text-slate-600 border-slate-300" }
+    : tight
+      ? { text: labelGreater, cls: "bg-green-100 text-green-900 border-green-700" }
+      : { text: labelLess, cls: "bg-red-100 text-red-900 border-red-700" };
 
   return (
-    <div className="flex flex-row">
+    <div className="mb-2 flex flex-row">
       <div className="relative w-full">
         <input
-          className="peer bg-white w-full border border-gray-300 rounded-bl-lg pt-5 pb-1 pl-2 pr-2 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-400"
-          key={``}
+          className={`peer w-full rounded-l-xl border bg-white px-3 pb-2 pt-6 text-lg tabular-nums text-slate-900 ${
+            active ? 'border-slate-800 ring-2 ring-slate-800' : 'border-slate-300'
+          }`}
           id={labelName}
           name={labelName}
-          value={val || '' }
-          readOnly={true}
-          inputMode={noKeyboard ? "none" : "decimal"}
+          value={active ? (fieldValue ?? '') : hasValue ? String(raw) : ''}
+          readOnly
+          inputMode="none"
           placeholder=" "
-          onFocus={handleFocus}
-          onChange={handleChange}
+          onFocus={select}
+          onClick={select}
         />
-
-        <label
-          htmlFor={labelName}
-          className={`absolute left-2 top-1 text-gray-500 text-xs transition-all 
-            peer-placeholder-shown:top-5 
-            peer-placeholder-shown:text-gray-800 
-            peer-placeholder-shown:text-sm peer-focus:top-1 peer-focus:text-xs 
-            peer-focus:text-blue-600`}
-        >
+        <label htmlFor={labelName} className="pointer-events-none absolute left-3 top-1.5 text-sm text-slate-600">
           PSID
         </label>
       </div>
 
-      <div
-        className={`w-10 flex items-center text-[10px] justify-center p-2 rounded-tr-lg rounded-br-lg ${commonClass}`}
-      >
-        {tight ? labelGreater : labelLess}
+      <div className={`flex w-20 items-center justify-center rounded-r-xl border text-sm font-semibold ${badge.cls}`} aria-live="polite">
+        {badge.text}
       </div>
     </div>
   );

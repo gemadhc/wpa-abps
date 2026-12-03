@@ -1,70 +1,21 @@
-import { getToken as getAuthToken } from './session.js'; // helper to get JWT
-import { authFetch } from '../lib/auth';
+import { apiRequest } from '../lib/api';
 const server = process.env.SERVER;
 
-/**
- * Generic fetch wrapper to include JWT
- */
-// login token + automatic renewal (lib/auth.tsx)
-const fetchWithJWT = (url, options = {}) => authFetch(url, options);
+// Failures reject with an ApiError (lib/api.ts).
 
-// ---- API calls ---- //
-const readyFetch = (id) =>
-  fetchWithJWT(`${server}/service/ready`, {
+export const setAsReady = (id) =>
+  apiRequest(`${server}/service/ready`, { method: 'PUT', body: { id }, fallback: "Couldn't mark the service as ready" });
+
+export const setAsNotReady = (id, reason) =>
+  apiRequest(`${server}/service/not-ready`, {
     method: 'PUT',
-    body: JSON.stringify({ id }),
+    body: { id, reason },
+    fallback: "Couldn't mark the service as not ready",
   });
 
-const notReadyFetch = (id, reason) =>
-  fetchWithJWT(`${server}/service/not-ready`, {
+export const updateStatus = (id, newstatus) =>
+  apiRequest(`${server}/service/status`, {
     method: 'PUT',
-    body: JSON.stringify({ id, reason }),
+    body: { id, newstatus },
+    fallback: "Couldn't update the service status",
   });
-
-const update = (id, newstatus) =>
-  fetchWithJWT(`${server}/service/status`, {
-    method: 'PUT',
-    body: JSON.stringify({ id, newstatus }),
-  });
-
-
-// ---- Exported async functions ---- //
-export const setAsReady = async (id) => {
-  return new Promise(async(resolve, reject) =>{
-    try {
-      const response = await readyFetch(id);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || 'Failed to set service as ready');
-      resolve( data);
-
-    } catch (err) {
-      console.error('setAsReady error:', err);
-      reject(err);
-    }
-  })
-};
-
-export const setAsNotReady = async (id, reason) => {
-  return new Promise( async(resolve, reject) =>{
-    try {
-      const response = await notReadyFetch(id, reason);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || 'Failed to set service as not ready');
-      resolve(data)
-    } catch (err) {
-      console.error('setAsNotReady error:', err);
-      reject(err)
-    }
-  })
-};
-
-export const updateStatus = async (id, newstatus) => {
-  try {
-    const response = await update(id, newstatus);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.message || 'Failed to set service as not ready');
-    return data;
-  } catch (err) {
-    throw err;
-  }
-};

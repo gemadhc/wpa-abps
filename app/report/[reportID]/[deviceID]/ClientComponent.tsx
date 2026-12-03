@@ -1,80 +1,30 @@
 'use client'
 
-import StopBody from '@/components/StopBody';
-import { getStops } from '@/lib/stop_db';
-import { useState, useEffect } from 'react'
-import Results from "@/components/Results"
-import WaterLoader from "@/components/WaterLoader"
+import { useEffect } from 'react'
+import { useRouter } from 'next/navigation'
+import { SkeletonCards } from '@/components/ui'
+import { getReport } from '@/lib/reports_db'
 
-import { requestAssembly, createAssembly } from "@/actions/assembly";
-import { requestReport } from "@/actions/report";
+// Old address of a test report (bookmarks, history). Reports open inside the
+// main screen now (Back, unsaved-changes check, sync): hand over and redirect.
+export default function ClientComponent({ reportID, deviceID }) {
+	const router = useRouter()
 
-import { getReport,  createItem as createReport } from "@/lib/reports_db"
-import { getAssembly, createItem as createAssemblyItem } from "@/lib/assemblies_db"
+	useEffect(() => {
+		let cancelled = false
+		getReport(reportID)
+			.catch(() => null)
+			.then((saved) => {
+				if (cancelled) return
+				try {
+					localStorage.setItem('viewState', JSON.stringify({ type: 'report', reportID, deviceID, stopID: saved?.stopID }))
+				} catch {
+					// no storage: the list opens instead
+				}
+				router.replace('/')
+			})
+		return () => { cancelled = true }
+	}, [router, reportID, deviceID])
 
-import { ReportProvider } from "@/contexts/ReportContext";
-
-export default  function ClientComponent({ reportID, deviceID }) {
-	const [initialReport, setInitialReport] = useState(null); 	
-	const [initialDevice, setInitialDevice] = useState(null); 
-
-  const loadReport = async () => {
-
-    const cached = await getReport(reportID);
-    if (cached) {
-      return cached;
-    }
-    if (!navigator.onLine) return null;
-    const report = await requestReport(reportID);
-    createReport({ ...report }, reportID);
-    return report;
-  };
-
-  const loadDevice = async () => {
-
-    const cached = await getAssembly(deviceID);
-    if (cached) return cached;
-    if (!navigator.onLine) return null;
-    const device = await requestAssembly(deviceID);
-    createAssemblyItem({ ...device }, deviceID);
-    return device;
-    
-  };
-
-	const getter = async ()=>{
-    Promise.all([
-      loadReport(),
-      loadDevice()
-    ]).then( ( [report, device] ) => {
-      setInitialReport(report);
-      setInitialDevice(device);
-    })
-  }
-
-	useEffect(()=>{
-    if( reportID && deviceID ){
-      getter()
-    }
-    
-	}, [])
-
-  return (
-  	<div className = "text-black h-screen py-5 px-5">	
-      {
-        initialReport && initialDevice ? 
-          <ReportProvider initialReport={initialReport} initialDevice={initialDevice}>
-            <Results
-              closeMe={() => window.history.back()}
-              stopID={initialReport.stopID}
-            />
-          </ReportProvider>
-        : 
-          <div className="pt-50 text-center">
-            <h2>Loading Report</h2>
-            <WaterLoader />
-          </div>
-      }
-  		
-    </div>
-  );
+	return <SkeletonCards count={3} className="p-4 pt-header" />
 }

@@ -1,20 +1,19 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Pencil, Trash2, Save, PlusCircle, ArrowUp, ArrowDown } from 'lucide-react';
-import { createItem, removeItem, updateItem } from "../actions/invoice"
-import { getQuickbooksItems, isConnected } from "../actions/quickbooks.js"
-import { X, CheckCircle2 } from 'lucide-react';
-import { removeLineItem, createLineItem, updateLineItem} from "@/lib/lineitem_db"
+import { Pencil, Trash2, PlusCircle, X } from 'lucide-react';
+import { Dialog } from '@headlessui/react';
+import { getQuickbooksItems } from "../actions/quickbooks.js"
+import { removeLineItem, createLineItem, updateLineItem } from "@/lib/lineitem_db"
 import { syncLineItems } from "@/lib/sync"
-import { Dialog, Menu, Transition } from '@headlessui/react';
+import { reportError } from "@/lib/api"
+import { toast } from "@/lib/toast"
+import { money } from "@/lib/format"
+import { Button, ConfirmDialog, IconButton } from "./ui"
 
-function EditForm({
-  lineItem,
-  invoiceID, 
-  reloadItems, 
-  onClose
-}) {
+const inputClass = "mt-1 min-h-11 w-full rounded-xl border border-slate-300 px-3 text-base";
+
+function EditForm({ lineItem, invoiceID, reloadItems, onClose }) {
   const [itemOptions, setItemOptions] = useState([]);
   const [message, setMessage] = useState(null)
   const [formData, setFormData] = useState({
@@ -28,53 +27,36 @@ function EditForm({
   });
 
   useEffect(() => {
-    getQuickbooksItems().then((data) => {
-      setItemOptions(data || []);
-    });
+    getQuickbooksItems()
+      .then((data) => setItemOptions(data || []))
+      // offline or QuickBooks not connected: the picker stays empty, nothing else breaks
+      .catch((err) => console.warn("QuickBooks items unavailable:", err?.message));
   }, []);
 
   useEffect(() => {
     if (!lineItem) return;
     setFormData({
-        ...lineItem,
-        description: lineItem.description || "",
-        quantity: Number(lineItem.quantity ?? 0.5),
-        unitPriceDefined: Number(lineItem.unitPriceDefined ?? 0.01) ,
-        taxable: lineItem.taxable || false,
-        notes: lineItem.notes || "",
-        qb_id: lineItem.qb_id || "",
-        item: lineItem.item || "",
-      });
+      ...lineItem,
+      description: lineItem.description || "",
+      quantity: Number(lineItem.quantity ?? 0.5),
+      unitPriceDefined: Number(lineItem.unitPriceDefined ?? 0.01),
+      taxable: lineItem.taxable || false,
+      notes: lineItem.notes || "",
+      qb_id: lineItem.qb_id || "",
+      item: lineItem.item || "",
+    });
   }, [lineItem]);
 
   const handleChange = (e) => {
-    console.log("Changing this target: ", e.target)
     const { name, value, type, checked } = e.target;
     setFormData(prev => {
       let updated;
-
       if (type === "checkbox") {
-        updated = {
-          ...prev,
-          [name]: checked,
-        };
+        updated = { ...prev, [name]: checked };
       } else if (name == "quantity" || name == "unitPriceDefined") {
-        if(value == 0 ){
-          updated = {
-            ...prev,
-            [name]: '',
-         };
-        }else{
-          updated = {
-            ...prev,
-            [name]: value,
-          };
-        }
+        updated = { ...prev, [name]: value == 0 ? '' : value };
       } else {
-        updated = {
-          ...prev,
-          [name]: String(value).replace(/^0+(?!$)/, ""),
-        };
+        updated = { ...prev, [name]: String(value).replace(/^0+(?!$)/, "") };
       }
 
       if (name === "qb_id") {
@@ -84,150 +66,77 @@ function EditForm({
           updated.item = selected.Description;
           updated.description = selected.Name;
           updated.unitPriceDefined = Number(selected.UnitPrice ?? 0);
-          updated.amount = selected.UnitPrice * updated.quantity; 
         }
       }
-
-
-      updated.amount =
-        (updated.quantity) *
-        (updated.unitPriceDefined);
-
+      updated.amount = updated.quantity * updated.unitPriceDefined;
       return updated;
     });
   };
 
   const [saving, setSaving] = useState(false);
-  const validate = ()=>{
-    setMessage(null)
-    if(formData.quantity == '' || formData.quantity == 0 ){
-      return false
-    }
-    if( formData.unitPriceDefined == 0 || formData.unitPriceDefined == ''){
-      return false
-    }
-    return true; 
-
-  }
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if(!validate() ){
-      setMessage("Quantity and Unit Price missing")
-      return
-    }
+    setMessage(null)
+    if (formData.quantity == '' || formData.quantity == 0) return setMessage("Enter a quantity.");
+    if (formData.unitPriceDefined == 0 || formData.unitPriceDefined == '') return setMessage("Enter a unit price.");
     setSaving(true);
-    await updateLineItem(invoiceID, formData);
-    await syncLineItems();
-    await reloadItems();
-    setSaving(false);
-    onClose();
+    try {
+      await updateLineItem(invoiceID, formData);
+      toast('Line item saved');
+      syncLineItems().catch(() => {});
+      await reloadItems();
+      onClose();
+    } catch (err) {
+      reportError(err, "Couldn't save the line item. Try again.");
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const total = (formData.quantity * formData.unitPriceDefined).toFixed(2);
+  const total = (formData.quantity * formData.unitPriceDefined) || 0;
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-5 px-10 min-w-100">
-      {
-        message ? 
-          <div className = 'bg-amber-100 p-3 rounded text-black'>
-            {message}
-          </div>
-        :   
-        <> </>
-      }
-         
-      <div>
-        <label className="block text-sm font-medium mb-1">Item</label>
-        <select
-          name="qb_id"
-          onChange={handleChange}
-          className="border border-gray-300 rounded-md px-2 py-1 text-sm w-full mt-2"
-          value = { formData.qb_id}
-        >
-          <option value="">Select an item</option>
+    <form onSubmit={handleSubmit} className="space-y-4 px-5 pb-safe text-slate-900">
+      {message && <div role="alert" className="rounded-xl bg-amber-100 p-3 text-sm text-amber-900">{message}</div>}
+
+      <label className="block text-sm font-semibold">
+        Item
+        <select name="qb_id" onChange={handleChange} className={inputClass} value={formData.qb_id}>
+          <option value="">{itemOptions.length ? 'Select an item' : 'Items load when online'}</option>
           {itemOptions.map(opt => (
-            <option key={opt.Id} value={opt.Id}>
-              {opt.Name}
-            </option>
+            <option key={opt.Id} value={opt.Id}>{opt.Name}</option>
           ))}
         </select>
-      </div>
-      <div>
-        <label className="block text-sm font-medium mb-1">
-          Description
+      </label>
+
+      <label className="block text-sm font-semibold">
+        Description
+        <textarea name="description" value={formData.description} onChange={handleChange} rows={3} className={`${inputClass} py-2`} />
+      </label>
+
+      <div className="grid grid-cols-2 gap-3">
+        <label className="block text-sm font-semibold">
+          Quantity
+          <input type="number" inputMode="decimal" name="quantity" min={1} step={0.5} value={formData.quantity} onChange={handleChange} className={inputClass} />
         </label>
-        <textarea
-          name="description"
-          value={formData.description}
-          onChange={handleChange}
-          rows={3}
-          className="border border-gray-300 rounded-md px-2 py-1 text-sm w-full mt-2"
-        />
-      </div>
-
-      <div className="grid grid-cols-1 gap-4">
-        <div>
-          <label className="block text-sm font-medium mb-1">
-            Quantity
-          </label>
-          <input
-            type="number"
-            inputMode = "numeric"
-            name="quantity"
-            min={1}
-            step={0.5}
-            value={formData.quantity}
-            onChange={handleChange}
-            className="border border-gray-300 rounded-md px-2 py-1 text-sm w-full mt-2"
-          />
-
-        </div>
-
-        <div>
-          <label className="block text-sm font-medium mb-1">
-            Unit Price
-          </label>
-          <input
-            type="number"
-            inputMode = "numeric"
-            name="unitPriceDefined"
-            min="0.01"
-            step="0.01"
-            value={formData.unitPriceDefined}
-            onChange={handleChange}
-            className="border border-gray-300 rounded-md px-2 py-1 text-sm w-full mt-2"
-          />
-        </div>
-      </div>
-
-      <div>
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            name="taxable"
-            checked={formData.taxable}
-            onChange={handleChange}
-          />
-          Taxable
+        <label className="block text-sm font-semibold">
+          Unit price
+          <input type="number" inputMode="decimal" name="unitPriceDefined" min="0.01" step="0.01" value={formData.unitPriceDefined} onChange={handleChange} className={inputClass} />
         </label>
       </div>
-      <div className="bg-gray-100 rounded p-3">
-        <div className="flex justify-between font-medium">
-          <span>Total</span>
-          <span>${total}</span>
-        </div>
+
+      <label className="flex min-h-11 items-center gap-3 text-base">
+        <input type="checkbox" name="taxable" checked={formData.taxable} onChange={handleChange} className="h-6 w-6 accent-slate-800" />
+        Taxable
+      </label>
+
+      <div className="flex justify-between rounded-xl bg-slate-100 p-3 font-semibold">
+        <span>Line total</span>
+        <span>{money(total)}</span>
       </div>
 
-      <div className="flex justify-end gap-3 pt-2 border-t border-t-gray-300">
-        <button
-          type="submit"
-          disabled={saving}
-          className="px-4 py-2 bg-slate-600 text-white rounded-xl disabled:bg-gray-300"
-      >
-          {saving ? "Saving..." : "Save Changes"}
-      </button>
-      </div>
+      <Button type="submit" size="lg" block loading={saving}>Save changes</Button>
     </form>
   );
 }
@@ -235,184 +144,108 @@ function EditForm({
 export default function LineItems({ items: initialItems = [], invoiceID, reloadItems }) {
   const [items, setItems] = useState(initialItems);
   const [removingId, setRemovingId] = useState<number | null>(null)
+  const [confirmRemove, setConfirmRemove] = useState(null)
   const [creating, setCreating] = useState(false)
-  const [removing, setRemoving] = useState(false)
-  const [openEditDialog, setOpenEditDialog] = useState(false)
   const [selectedItem, setSelectedItem] = useState(null);
 
-  useEffect(()=>{
-    let connected = isConnected();  
-    console.log(connected)
-  }, [])
+  useEffect(() => { setItems(initialItems); }, [initialItems]);
 
-  useEffect(() => {
-    setItems(initialItems);  
-  }, [initialItems]);
-  
-  const handleEdit = (item) => {
-      setSelectedItem(item);
-      setOpenEditDialog(true);
-  };
-
-
-  const handleRemove = async (id: number) => {
-    setRemovingId(id)
-    setRemoving(true)
-
-    await removeLineItem(id, invoiceID)
-    await syncLineItems()
-
-    await reloadItems();
-    setRemovingId(null)
-    setRemoving(false)
-
+  const handleRemove = async () => {
+    const itm = confirmRemove;
+    if (!itm) return;
+    setRemovingId(itm.id)
+    try {
+      await removeLineItem(itm.id, invoiceID)
+      toast('Line item removed')
+      syncLineItems().catch(() => {})
+      await reloadItems();
+    } catch (err) {
+      reportError(err, "Couldn't remove the line item. Try again.");
+    } finally {
+      setRemovingId(null)
+      setConfirmRemove(null)
+    }
   };
 
   const handleAddNewItem = async () => {
     setCreating(true)
-    console.log("1: creating new item")
-    await createLineItem(invoiceID)
-
-    console.log("2: sync items")
-    await syncLineItems()
-    console.log("3:Reload items")
-    reloadItems();
-    setCreating(false)
-
+    try {
+      await createLineItem(invoiceID)
+      syncLineItems().catch(() => {})
+      await reloadItems();
+    } catch (err) {
+      reportError(err, "Couldn't add a line item. Try again.");
+    } finally {
+      setCreating(false)
+    }
   };
 
+  const visible = items.filter((itm) => itm?.action !== "REMOVE");
 
-
-  const total = items.reduce((sum, itm) => {
-    if (itm.action === "REMOVE") return sum;
-
-    return sum + itm.quantity * itm.unitPriceDefined;
-  }, 0);
-  
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-
-      <Dialog
-        open={openEditDialog}
-        onClose={() => setOpenEditDialog(false)}
-        className="relative z-50"
-      >
-        <div className="fixed inset-0 bg-black/60" />
-
-        <div className="fixed inset-0 flex items-center justify-center sm:p-4 text-black px-10 ">
-          <Dialog.Panel className="bg-white max-w-200 min-h-100 sm:min-h-0 rounded-xl sm:rounded-2xl pb-10 ">
-            <div className="flex justify-between items-center mb-3 h-20 px-5 shadow">
-              <Dialog.Title className="font-semibold text-lg">
-                Edit Item
-              </Dialog.Title>
-              <button onClick={() => setOpenEditDialog(false)}>
-                <X className="w-10 h-10 text-gray-500 border rounded-xl " />
-              </button>
+    <div>
+      <Dialog open={!!selectedItem} onClose={() => setSelectedItem(null)} className="relative z-50">
+        <div className="fixed inset-0 bg-black/50" aria-hidden />
+        <div className="fixed inset-0 flex items-end justify-center sm:items-center sm:p-4">
+          <Dialog.Panel className="max-h-[95dvh] w-full overflow-y-auto rounded-t-2xl bg-white sm:max-w-md sm:rounded-2xl">
+            <div className="mb-3 flex items-center justify-between border-b border-slate-200 px-5 py-2">
+              <Dialog.Title className="text-lg font-semibold">Edit line item</Dialog.Title>
+              <IconButton label="Close" onClick={() => setSelectedItem(null)}><X className="h-6 w-6" /></IconButton>
             </div>
             <EditForm
               lineItem={selectedItem}
               invoiceID={invoiceID}
               reloadItems={reloadItems}
-              onClose={() => {
-                  setOpenEditDialog(false);
-                  setSelectedItem(null);
-              }}
+              onClose={() => setSelectedItem(null)}
             />
           </Dialog.Panel>
         </div>
-        
       </Dialog>
-      <div className="divide-y divide-gray-100">
-        {
-          items.length ? 
-            <> 
-              {
-                items.map((itm) => {
-          
-                  const isRemoving = removingId === itm.id;
 
-                  const currentAmount = itm.quantity * itm.unitPriceDefined;
+      <ConfirmDialog
+        open={!!confirmRemove}
+        title="Remove this line item?"
+        tone="danger"
+        confirmLabel="Remove"
+        busy={removingId != null}
+        onConfirm={handleRemove}
+        onCancel={() => setConfirmRemove(null)}
+      >
+        {confirmRemove?.item || confirmRemove?.description || 'This item'} will be taken off the invoice.
+      </ConfirmDialog>
 
-                  if( itm?.action == "REMOVE" ){
-                    return(
-                      <> </>
-                    )
-                  }
+      {visible.length ? (
+        <ul className="divide-y divide-slate-100">
+          {visible.map((itm) => (
+            <li key={itm.id} className="flex items-start gap-2 py-3">
+              <div className="min-w-0 flex-1">
+                <p className="font-semibold text-slate-900">{itm.item || itm.description || 'Item'}</p>
+                {itm.description && itm.item && <p className="text-sm text-slate-600">{itm.description}</p>}
+                <p className="mt-1 text-sm text-slate-700">
+                  {itm.quantity} × {money(itm.unitPriceDefined)} = <strong>{money(itm.quantity * itm.unitPriceDefined)}</strong>
+                </p>
+              </div>
+              <IconButton label={`Edit ${itm.item || 'line item'}`} onClick={() => setSelectedItem(itm)} className="border border-slate-300 text-slate-800">
+                <Pencil className="h-5 w-5" />
+              </IconButton>
+              <IconButton
+                label={`Remove ${itm.item || 'line item'}`}
+                disabled={removingId === itm.id}
+                onClick={() => setConfirmRemove(itm)}
+                className="border border-red-200 text-red-700"
+              >
+                <Trash2 className="h-5 w-5" />
+              </IconButton>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="py-3 text-sm text-slate-600">No work added yet.</p>
+      )}
 
-                  return (
-                    <div key={itm.id} className="p-4 py-10 flex flex-col gap-2  mb-1">
-                      <div className="flex justify-between items-center">
-                        <span className="font-semibold text-gray-800">{itm.item}</span>
-                        <div className="flex gap-5">
-                          
-                            <button
-                              onClick={() => handleEdit(itm)}
-                              className="p-1 text-blue-600 hover:bg-blue-50 rounded-lg"
-                            >
-                              <Pencil className="w-10 h-10 border rounded-2xl p-2" />
-                            </button>
-                        
-                          <button
-                            disabled = {  isRemoving }
-                            onClick={() => handleRemove(itm.id)}
-                            className="p-1 text-red-600 hover:bg-red-50 rounded-lg disabled:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-800"
-                          >
-                            {
-                              isRemoving ? 
-
-                                <> Removing ... </>
-                              : 
-                                <Trash2 className="w-10 h-10 border rounded-2xl p-2" />
-                            }
-                          </button>
-                        </div>
-                      </div>
-                      {
-                        isRemoving ?
-                          <> removing... </>  
-                        : 
-                          <> 
-                            <div className="text-sm text-gray-600">
-                                {itm.description}
-                            </div>
-                            <div className="grid grid-cols-2 gap-x-4 text-sm mt-2">
-                                  Quantity: {itm.quantity} <br/>
-                                  Unit Price: {`$${Number(itm.unitPriceDefined).toFixed(2)}`} <br/>
-                                  Line Total: {`$${currentAmount.toFixed(2)}`}
-                            </div>
-                          </>
-                      }
-                    </div>
-                  );
-                })}
-            </>
-          : 
-            <div className ="py-5 px-5">  
-              No items to show
-            </div>
-        }
-      </div>
-
-      <div className="flex justify-between md:justify-end items-center px-4 py-3 bg-gray-50 border-t rounded-b-2xl">
-        <button
-          disabled = { creating } 
-          onClick={handleAddNewItem}
-          className="flex items-center gap-1 text-blue-600 text-sm font-medium hover:underline disabled:bg-gray-200 disabled:cursor-not-allowed"
-        >
-          <PlusCircle className="w-6 h-6" />
-          {
-            creating ? 
-              <> Loading... </> 
-            : 
-              <> Add New Line Item </>
-          } 
-          
-        </button>
-
-        <div className="text-sm font-semibold text-gray-700">
-          Total: ${total.toFixed(2)}
-        </div>
-      </div>
+      <Button variant="secondary" block className="mt-2" loading={creating} onClick={handleAddNewItem}>
+        <PlusCircle className="h-5 w-5" aria-hidden /> Add line item
+      </Button>
     </div>
   );
 }

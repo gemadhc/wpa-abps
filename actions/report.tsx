@@ -1,165 +1,38 @@
-import { getToken as getAuthToken } from './session.js'; // helper to get JWT
-import { authFetch } from '../lib/auth';
+import { apiRequest } from '../lib/api';
 const server = process.env.SERVER;
 const office = process.env.OFFICE;
 
-/**
- * Generic fetch wrapper to include JWT
- */
-// login token + automatic renewal (lib/auth.tsx)
-const fetchWithJWT = (url, options = {}) => authFetch(url, options);
+// Failures reject with an ApiError (lib/api.ts).
 
-// ---- API endpoints ---- //
-const readReportFetch = (id) => fetchWithJWT(`${office}/report?` + new URLSearchParams({ id }));
-
-const updateFetch = (obj) =>
-  fetchWithJWT(`${server}/report`, {
-    method: 'PUT',
-    body: JSON.stringify({ obj }),
-  });
-
-const approvedFetch = (obj, id) =>
-  fetchWithJWT(`${server}/report/approved`, {
-    method: 'PUT',
-    body: JSON.stringify({ id, obj }),
-  });
-
-const assemblyFetch = (obj, id) =>
-  fetchWithJWT(`${server}/assembly`, {
-    method: 'PUT',
-    body: JSON.stringify({ id, obj }),
-  });
-
-const finalDCFetch = (obj, id) =>
-  fetchWithJWT(`${server}/report/finalDC`, {
-    method: 'PUT',
-    body: JSON.stringify({ id, obj }),
-  });
-
-const finalRPFetch = (obj, id) =>
-  fetchWithJWT(`${server}/report/finalRP`, {
-    method: 'PUT',
-    body: JSON.stringify({ id, obj }),
-  });
-
-const finalSystemFetch = (obj, id) =>
-  fetchWithJWT(`${server}/report/finalSystem`, {
-    method: 'PUT',
-    body: JSON.stringify({ id, obj }),
-  });
-
-const finalXVBFetch = (obj, id) =>
-  fetchWithJWT(`${server}/report/finalXVB`, {
-    method: 'PUT',
-    body: JSON.stringify({ id, obj }),
-  });
-
-const agFetch = (obj, id) =>
-  fetchWithJWT(`${server}/report/ag`, {
-    method: 'PUT',
-    body: JSON.stringify({ id, obj }),
-  });
-
-const initialDCFetch = (obj, id) =>
-  fetchWithJWT(`${server}/report/initialDC`, {
-    method: 'PUT',
-    body: JSON.stringify({ id, obj }),
-  });
-
-const initialRPFetch = (obj, id) =>
-  fetchWithJWT(`${server}/report/initialRP`, {
-    method: 'PUT',
-    body: JSON.stringify({ id, obj }),
-  });
-
-const initialXVBFetch = (obj, id) =>
-  fetchWithJWT(`${server}/report/initialXVB`, {
-    method: 'PUT',
-    body: JSON.stringify({ id, obj }),
-  });
-
-const partsFetch = (obj, id) =>
-  fetchWithJWT(`${server}/report/parts`, {
-    method: 'PUT',
-    body: JSON.stringify({ id, obj }),
-  });
-
-const remarksFetch = (obj, id) =>
-  fetchWithJWT(`${server}/report/remarks`, {
-    method: 'PUT',
-    body: JSON.stringify({ id, obj }),
-  });
-
-const systemFetch = (obj, id) =>
-  fetchWithJWT(`${server}/report/system`, {
-    method: 'PUT',
-    body: JSON.stringify({ id, obj }),
-  });
-
-const removedFetch = (obj, id) =>
-  fetchWithJWT(`${server}/report/removed`, {
-    method: 'PUT',
-    body: JSON.stringify({ id, obj }),
-  });
-
-const statusFetch = (id, newStatus) =>
-  fetchWithJWT(`${server}/report/removed`, {
-    method: 'PUT',
-    body: JSON.stringify({ id, newStatus }),
-  });
-
-// ---- Exported async functions ---- //
 export const requestReport = async (id) => {
-  try {
-    const res = await readReportFetch(id);
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.message || 'Failed to read report');
-    return data.Report?.length ? data.Report[0] : {};
-  } catch (err) {
-    console.error('requestReport error:', err);
-    throw err;
-  }
+  const data = await apiRequest<{ Report?: unknown[] }>(`${office}/report?` + new URLSearchParams({ id }), {
+    fallback: "Couldn't load the report",
+  });
+  return data?.Report?.length ? data.Report[0] : {};
 };
 
-export const updateReport = async (obj) => {
-  try {
-    console.log("updating report: ", obj)
-    const res = await updateFetch(obj);
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.message || 'Failed to update report');
-    console.log("report updated: ", data)
-    return data;
-  } catch (err) {
-    console.error('updateReport error:', err);
-    throw err;
-  }
-};
+export const updateReport = (obj) =>
+  apiRequest(`${server}/report`, { method: 'PUT', body: { obj }, fallback: "Couldn't update the report" });
 
-// Helper to generate all PUT updaters
-const createUpdater = (fetchFn) => async (obj, id) => {
-  try {
-    const res = await fetchFn(obj, id);
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.message || 'Failed to update report');
-    return data;
-  } catch (err) {
-    console.error('update error:', err);
-    throw err;
-  }
-};
+// PUT { id, obj } to one section of the report
+const sectionUpdater = (url) => (obj, id) =>
+  apiRequest(url, { method: 'PUT', body: { id, obj }, fallback: "Couldn't update the report" });
 
-export const updateApproved = createUpdater(approvedFetch);
-export const updateAssembly = createUpdater(assemblyFetch);
-export const updateFinalDC = createUpdater(finalDCFetch);
-export const updateFinalRP = createUpdater(finalRPFetch);
-export const updateFinalSystem = createUpdater(finalSystemFetch);
-export const updateFinalXVB = createUpdater(finalXVBFetch);
-export const updateAG = createUpdater(agFetch);
-export const updateInitialDC = createUpdater(initialDCFetch);
-export const updateInitialRP = createUpdater(initialRPFetch);
-export const updateInitialXVB = createUpdater(initialXVBFetch);
-export const updateParts = createUpdater(partsFetch);
-export const updateRemarks = createUpdater(remarksFetch);
-export const updateSystem = createUpdater(systemFetch);
-export const updateRemoved = createUpdater(removedFetch);
-export const updateStatus = createUpdater(statusFetch);
+export const updateApproved = sectionUpdater(`${server}/report/approved`);
+export const updateAssembly = sectionUpdater(`${server}/assembly`);
+export const updateFinalDC = sectionUpdater(`${server}/report/finalDC`);
+export const updateFinalRP = sectionUpdater(`${server}/report/finalRP`);
+export const updateFinalSystem = sectionUpdater(`${server}/report/finalSystem`);
+export const updateFinalXVB = sectionUpdater(`${server}/report/finalXVB`);
+export const updateAG = sectionUpdater(`${server}/report/ag`);
+export const updateInitialDC = sectionUpdater(`${server}/report/initialDC`);
+export const updateInitialRP = sectionUpdater(`${server}/report/initialRP`);
+export const updateInitialXVB = sectionUpdater(`${server}/report/initialXVB`);
+export const updateParts = sectionUpdater(`${server}/report/parts`);
+export const updateRemarks = sectionUpdater(`${server}/report/remarks`);
+export const updateSystem = sectionUpdater(`${server}/report/system`);
+export const updateRemoved = sectionUpdater(`${server}/report/removed`);
+
+// (status, id) -> PUT { id, newStatus }. Kept on /report/removed as before.
+export const updateStatus = (id, newStatus) =>
+  apiRequest(`${server}/report/removed`, { method: 'PUT', body: { id, newStatus }, fallback: "Couldn't update the report" });

@@ -1,6 +1,5 @@
 // components/Initial.jsx
 'use client';
-import { useEffect } from 'react';
 import InitialDC from '../forms/InitialDC';
 import InitialRP from '../forms/InitialRP';
 import InitialXVB from '../forms/InitialXVB';
@@ -8,9 +7,7 @@ import InitialAG from '../forms/InitialAG';
 import Approved from '../forms/Approved';
 import System from '../forms/System';
 import Remarks from '../forms/Remarks';
-import NumberPad from './NumberPad';
-import { useNumberPad } from '../contexts/NumberPadContext';
-import { useReport } from "../contexts/ReportContext"; 
+import { useReport } from "../contexts/ReportContext";
 
 export default function Initial() {
   const {formData} = useReport()
@@ -36,27 +33,17 @@ export default function Initial() {
       case 'AG':
         return <InitialAG />;
       default:
-        return <>No device type</>;
+        return <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">Choose the assembly type on the Device tab to see its readings.</p>;
     }
   };
 
+  // readings use the number pad docked at the bottom of the report (components/Results.tsx)
   return (
-    <div className="grid grid-cols-10 gap-1 pb-50">
-      <div className="col-span-10">
-        <Approved />
-      </div>
-      <div className="col-span-5">
-        {renderDeviceForm()}
-      </div>
-      <div className="col-span-5 flex-col pt-10">
-        <NumberPad />
-      </div>
-      <div className="col-span-10">
-        <System  />
-      </div>
-      <div className="col-span-10">
-        <Remarks />
-      </div>
+    <div className="space-y-6">
+      <Approved />
+      {renderDeviceForm()}
+      <System />
+      <Remarks />
     </div>
   );
 }

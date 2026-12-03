@@ -1,56 +1,29 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
-import { updatePassword, requestIfActivated } from "@/actions/employee";
-import { logout } from '@/actions/session';
+import { useState } from "react";
+import { updatePassword } from "@/actions/employee";
 import { useSession } from "@/helpers/session";
+import { userMessage } from "@/lib/api";
 import { CheckCircle2 } from "lucide-react";
+
+const MIN_LENGTH = 6; // the server enforces the same minimum
 
 export default function Page() {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [status, setStatus] = useState("ready"); // "verifying" | "verified" | "ready"
-  const { session, setSession } = useSession();
-  const router = useRouter();
+  const [status, setStatus] = useState<"ready" | "success" | "signin-again">("ready");
+  // the session provider sends anyone who isn't signed in to /login
+  const { signIn, signOut } = useSession();
 
-  const [passwordChecks, setPasswordChecks] = useState({
-    length: false,
-    capital: false,
-  });
+  const longEnough = password.length >= MIN_LENGTH;
 
-  
-
-
-  useEffect(() => {
-    if (!session) router.push("/login");
-  }, [session, router]);
-
-  useEffect(() => {
-    setPasswordChecks({
-      length: password.length >= 6,
-    });
-  }, [password]);
-
-
-  const logmeout = async ()=>{
-    setTimeout(async()=>{
-      await logout();
-      localStorage.removeItem('session');
-      setSession(null);
-      router.push('/login');
-    }, 3000)
-
-    
-  }
-
-  const handleSubmit = async (e) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
 
-    if (!passwordChecks.length) {
+    if (!longEnough) {
       setError("Password does not meet all requirements.");
       return;
     }
@@ -61,13 +34,19 @@ export default function Page() {
 
     setLoading(true);
     try {
-      await updatePassword(password);
-      setStatus("SUCCESS")
-      logmeout()
-      //setTimeout(() => router.push("/"), 1500);
+      const data = await updatePassword(password);
+      if (data?.token && data?.user) {
+        // the server signed this phone back in (and signed out every other device):
+        // show the confirmation briefly, then the session provider moves on to /
+        setStatus("success");
+        setTimeout(() => signIn(data), 1200);
+      } else {
+        // older server without a fresh login in the response: sign in again
+        setStatus("signin-again");
+        setTimeout(() => signOut(), 3000);
+      }
     } catch (err) {
-      console.error(err);
-      setError("An unexpected error occurred. Please try again.");
+      setError(userMessage(err, "Could not save the new password. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -75,29 +54,20 @@ export default function Page() {
 
   return (
     <div className="flex flex-col  h-screen px-5 mx-auto justify-center shadow-2xl text-black bg-white">
-      {
-        status === "SUCCESS" ? 
-          <div className="text-center">
-            <h2 className="italic text-lg !text-lg"> New password set successfully.  <br/>
-            Please login again using your new password.</h2>
-          </div>
-        :  
-          <> 
-          </>
-
-      }
-
-      {status === "verifying" && (
-        <div className="text-center">
-          <h2 className="italic text-lg">VERIFYING ACCOUNT...</h2>
+      {status === "success" && (
+        <div className="flex flex-col items-center justify-center text-center">
+          <CheckCircle2 className="w-16 h-16 text-green-600 mb-4" />
+          <h2 className="text-2xl font-bold">Password saved</h2>
+          <p className="text-gray-600 mt-2">Taking you to your stops...</p>
         </div>
       )}
 
-      {status === "verified" && (
-        <div className="flex flex-col items-center justify-center">
-          <CheckCircle2 className="w-16 h-16 text-green-600 animate-bounce mb-4" />
-          <h2 className="text-2xl font-bold">Account Verified!</h2>
-          <p className="text-gray-600 mt-2">Redirecting...</p>
+      {status === "signin-again" && (
+        <div className="text-center">
+          <h2 className="italic text-lg">
+            New password set successfully. <br />
+            Please login again using your new password.
+          </h2>
         </div>
       )}
 
@@ -107,26 +77,29 @@ export default function Page() {
 
           <form onSubmit={handleSubmit} className="flex flex-col gap-5">
             <div>
-              <label className="block font-medium mb-1">New Password</label>
+              <label htmlFor="new-password" className="block font-medium mb-1">New Password</label>
               <input
+                id="new-password"
                 type="password"
+                autoComplete="new-password"
                 className="w-full border rounded p-2"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
               />
               <div className="mt-2 text-sm">
-                <p className={passwordChecks.length ? "text-green-600" : "text-red-600"}>
-                  • At least 6 characters
+                <p className={longEnough ? "text-green-600" : "text-red-600"}>
+                  • At least {MIN_LENGTH} characters
                 </p>
-                
               </div>
             </div>
 
             <div>
-              <label className="block font-medium mb-1">Confirm Password</label>
+              <label htmlFor="confirm-password" className="block font-medium mb-1">Confirm Password</label>
               <input
+                id="confirm-password"
                 type="password"
+                autoComplete="new-password"
                 className="w-full border rounded p-2"
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}

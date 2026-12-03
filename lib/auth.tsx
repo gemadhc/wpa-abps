@@ -22,24 +22,46 @@ const ls = () => (typeof localStorage === 'undefined' ? null : localStorage)
 export const getAccessToken = () => ls()?.getItem('jwtToken') ?? null
 export const getRefreshToken = () => ls()?.getItem('refreshToken') ?? null
 
-/** Save tokens from login or refresh. Keeps the stored session copy in step. */
+// The sign-in lives in exactly three keys: jwtToken, refreshToken and user.
+// (Older versions also kept a 'session' copy of all of it - see migrateLegacySession.)
+
+/** Save tokens from login, refresh or a password change. */
 export function storeTokens(token: string, refreshToken?: string | null) {
   const store = ls()
   if (!store) return
   store.setItem('jwtToken', token)
   if (refreshToken) store.setItem('refreshToken', refreshToken)
+}
+
+export function storeUser(user: unknown) {
+  ls()?.setItem('user', JSON.stringify(user))
+}
+
+export function getStoredUser<T = unknown>(): T | null {
   try {
-    const session = JSON.parse(store.getItem('session') || 'null')
-    if (session) {
-      session.token = token
-      if (refreshToken) session.refreshToken = refreshToken
-      store.setItem('session', JSON.stringify(session))
-    }
+    return JSON.parse(ls()?.getItem('user') || 'null')
   } catch {
-    // ignore a malformed stored session
+    return null
   }
 }
 
+/** Fold the old 'session' key (token + refreshToken + user copies) into the three keys above. */
+export function migrateLegacySession() {
+  const store = ls()
+  const raw = store?.getItem('session')
+  if (!store || raw == null) return
+  try {
+    const old = JSON.parse(raw)
+    if (old?.token && !store.getItem('jwtToken')) store.setItem('jwtToken', old.token)
+    if (old?.refreshToken && !store.getItem('refreshToken')) store.setItem('refreshToken', old.refreshToken)
+    if (old?.user && !store.getItem('user')) store.setItem('user', JSON.stringify(old.user))
+  } catch {
+    // malformed: nothing worth keeping
+  }
+  store.removeItem('session')
+}
+
+/** Forget the sign-in on this device (queued offline changes in IndexedDB are kept). */
 export function clearTokens() {
   for (const key of ['jwtToken', 'refreshToken', 'user', 'session']) ls()?.removeItem(key)
 }

@@ -13,10 +13,16 @@ const normalizeDate = (value: string | Date) => {
 };
 
 // 👉 context shape
+type DayProgress = { done: number; total: number };
+
 type DateContextType = {
   date: string; // always "yyyy-MM-dd"
   setDate: (value: string | Date) => void;
   resetToToday: () => void;
+  today: string;
+  /** completed / total stops for the shown day (set by the stop list, shown in the header) */
+  progress: DayProgress;
+  setProgress: (p: DayProgress) => void;
 };
 
 // 👉 create context
@@ -34,8 +40,10 @@ export const DateProvider = ({ children }: { children: React.ReactNode }) => {
     setDateState(formatDate(new Date()));
   };
 
+  const [progress, setProgress] = useState<DayProgress>({ done: 0, total: 0 });
+
   return (
-    <DateContext.Provider value={{ date, setDate, resetToToday }}>
+    <DateContext.Provider value={{ date, setDate, resetToToday, today: formatDate(new Date()), progress, setProgress }}>
       {children}
     </DateContext.Provider>
   );

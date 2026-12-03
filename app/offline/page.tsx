@@ -1,38 +1,43 @@
 'use client'
 
 import { useState, useEffect, useRef } from 'react'
-import { useSession } from "../../helpers/session";
-import DatePicker from "../../components/DatePicker"
+import { Search, X } from 'lucide-react'
+import DayNav from "../../components/DayNav"
 import Bins from "../../components/Bins"
 import ListSorted from "./ListSorted"
-import WaterLoader from "../../components/WaterLoader"
+import { SkeletonCards, UpdatingHint } from "../../components/ui"
 import { requestDispatch, requestBins } from "../../actions/dispatch"
 
 import { createStop, getStops, getStopsForDate } from "../../lib/stop_db"
-import {DateProvider, useDate} from "@/contexts/DateContext"
+import { getServices } from "../../lib/services_db"
+import { useDate } from "@/contexts/DateContext"
 import { getMeta, setMeta } from "@/lib/db"
 import { downloadDay, getOfflineReady, DownloadProgress } from "@/lib/download"
 
 // Stop list for a day.
 // 1. Shows the stops saved on this phone for the date right away.
-// 2. Refreshes from the server when there's signal.
+// 2. Refreshes from the server when there's signal (a small "Updating" hint, no blank screen).
 // 3. Saves every stop's data on the phone ("download the day") with progress,
 //    so the whole day works offline. Old days are cleaned up automatically
 //    (lib/download.tsx); nothing waiting to upload is ever removed.
-export default function Home({ onSelectStop}) {
+export default function Home({ onSelectStop }) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- stop rows come untyped from the API / IndexedDB
   const [list, setList] = useState<any[]>([])
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [bins, setBins] = useState<any[]>([])
-  const [completed, setCompleted] = useState(0)
-  const [loading, setLoading] = useState(false)
-  const { date, setDate, resetToToday } = useDate();
+  const [loading, setLoading] = useState(false)       // nothing saved yet: skeleton
+  const [refreshing, setRefreshing] = useState(false) // saved list shown, server answer pending
+  const { date, setDate, today, setProgress } = useDate();
   const [showingSaved, setShowingSaved] = useState(false) // list came from this phone, not the server
   const [download, setDownload] = useState<DownloadProgress | null>(null)
   const [readyCount, setReadyCount] = useState(0)
-  const [myDate, setMyDate] = useState( date )
-  const {session} = useSession()
+  const [assemblyCounts, setAssemblyCounts] = useState<Record<string, number>>({})
+  const [query, setQuery] = useState('')
+  const [hideCompleted, setHideCompleted] = useState(false)
   const requestSeq = useRef(0) // ignore results from an older date pick
 
   // stops completed on this phone but not uploaded yet still show as completed
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const withLocalStatus = async (stops: any[]) => {
     const unsynced = new Map(
       (await getStops()).filter((s) => s.synced === false).map((s) => [String(s.stopID), s])
@@ -40,11 +45,20 @@ export default function Home({ onSelectStop}) {
     return stops.map((s) => unsynced.has(String(s.stopID)) ? { ...s, status: unsynced.get(String(s.stopID)).status } : s)
   }
 
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const countReady = async (stops: any[], forDate: string) => {
     const ready = await getOfflineReady()
     setReadyCount(stops.filter((s) => ready[String(s.stopID)]?.date === forDate).length)
+    // assemblies per stop, from what's saved on the phone
+    const counts: Record<string, number> = {}
+    await Promise.all(stops.map(async (s) => {
+      const saved = await getServices(s.stopID).catch(() => null)
+      if (Array.isArray(saved?.list)) counts[String(s.stopID)] = saved.list.length
+    }))
+    setAssemblyCounts(counts)
   }
 
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const startDownload = (forDate: string, stops: any[]) => {
     if (!stops.length || !navigator.onLine) return
     downloadDay(forDate, stops, (p) => {
@@ -54,11 +68,9 @@ export default function Home({ onSelectStop}) {
   }
 
   // Load stops and bins for a date
-  const handleDateChange = async (isoDate: string) => {
-    const dateToUse = isoDate || myDate
+  const loadDay = async (dateToUse: string) => {
     const seq = ++requestSeq.current
     setDate(dateToUse)
-    setMyDate(dateToUse)
     setDownload(null)
 
     // 1. what this phone has, immediately
@@ -70,6 +82,7 @@ export default function Home({ onSelectStop}) {
     setShowingSaved(saved.length > 0)
     countReady(saved, dateToUse)
     setLoading(saved.length === 0)
+    setRefreshing(true)
 
     // 2. refresh from the server
     try {
@@ -93,114 +106,148 @@ export default function Home({ onSelectStop}) {
       console.warn("Showing saved stops for", dateToUse, err)
       if (seq === requestSeq.current) setShowingSaved(true)
     } finally {
-      if (seq === requestSeq.current) setLoading(false);
+      if (seq === requestSeq.current) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }
 
-  useEffect(()=>{
-      let total_completed = list.reduce(
-          (count, item) => count + (item.status === "COMPLETED" ? 1 : 0),
-          0
-      );
-      setCompleted(total_completed);
-    }, [list])
+  // progress for the header
+  useEffect(() => {
+    const done = list.filter((s) => s.status?.toUpperCase() === "COMPLETED").length
+    setProgress({ done, total: list.length })
+  }, [list, setProgress])
 
-  // Load current day's stops on initial render.
+  // Load the shown day on open.
   // (This used to also clear all local data on every open, which deleted
   // reports and changes that hadn't uploaded yet.)
   useEffect(() => {
-    handleDateChange(myDate)
+    loadDay(date)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  const doneCount = list.filter((s) => s.status?.toUpperCase() === "COMPLETED").length
+
   return (
-    <div className="min-h-screen bg-white text-gray-900 flex flex-col pt-15">
-      <DateProvider>
-        {/* HEADER SECTION */}
-        <div className="flex flex-row justify-between py-2 px-10 border-b border-gray-200 bg-gray-50 sticky top-0 z-10 gap-10">
-          <DatePicker 
-            value={myDate} 
-            onSelected={handleDateChange} />
-
-          <div className={`w-15 px-2 pt-2 
-            font-semibold text-center ${completed == list.length ? 'text-green-800  border border-green-800': 'text-red-800  border border-red-800'}  
-            rounded-lg`}>
-            {completed}/{list.length}
-          </div>
-        </div>
-
-        {showingSaved && !loading && (
-          <div className="border-b border-amber-300 bg-amber-50 px-4 py-2 text-center text-xs font-medium text-amber-800">
-            No connection - showing stops saved on this phone
-          </div>
-        )}
+    <div className="min-h-[100dvh] bg-slate-100 pt-header pb-footer text-slate-900">
+      {/* DAY + SEARCH (stays under the header while scrolling) */}
+      <div
+        className="sticky z-10 space-y-2 border-b border-slate-200 bg-slate-100/95 px-4 py-3 backdrop-blur"
+        style={{ top: 'calc(var(--header-h) + env(safe-area-inset-top, 0px))' }}
+      >
+        <DayNav value={date} today={today} onChange={loadDay} />
 
         {list.length > 0 && (
-          download?.running ? (
-            <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-900">
-              <div className="flex justify-between font-medium">
-                <span>Saving stops for offline use…</span>
-                <span>{download.done + download.failed} of {download.total}</span>
-              </div>
-              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-sky-100">
-                <div
-                  className="h-full rounded-full bg-sky-600 transition-all"
-                  style={{ width: `${Math.round(((download.done + download.failed) / Math.max(1, download.total)) * 100)}%` }}
-                />
-              </div>
-            </div>
-          ) : (
-            <div className={`flex items-center justify-between border-b px-4 py-2 text-xs font-medium ${
-              readyCount >= list.length ? 'border-green-200 bg-green-50 text-green-800' : 'border-amber-200 bg-amber-50 text-amber-800'
-            }`}>
-              <span>
-                {readyCount >= list.length
-                  ? `All ${list.length} stops ready offline`
-                  : `${readyCount} of ${list.length} stops ready offline`}
-              </span>
-              {readyCount < list.length && (
+          <div className="flex items-center gap-2">
+            <label className="relative flex-1">
+              <span className="sr-only">Search stops</span>
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" aria-hidden />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search name or address"
+                className="min-h-11 w-full rounded-xl border border-slate-300 bg-white pl-9 pr-10 text-base"
+              />
+              {query && (
                 <button
-                  onClick={() => startDownload(myDate, list)}
-                  className="rounded-md bg-amber-600 px-2 py-1 text-white"
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setQuery('')}
+                  className="absolute right-0 top-0 flex h-11 w-11 items-center justify-center text-slate-500"
                 >
-                  {download?.failed ? 'Retry' : 'Download'}
+                  <X className="h-4 w-4" />
                 </button>
               )}
-            </div>
-          )
+            </label>
+            {doneCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setHideCompleted((v) => !v)}
+                aria-pressed={hideCompleted}
+                className={`min-h-11 shrink-0 rounded-xl px-3 text-sm font-semibold ${
+                  hideCompleted ? 'bg-slate-800 text-white' : 'border border-slate-300 bg-white text-slate-800'
+                }`}
+              >
+                {hideCompleted ? `Show done (${doneCount})` : 'Hide done'}
+              </button>
+            )}
+          </div>
         )}
+      </div>
 
-        {/* BINS COMPONENT */}
-        <div className="border-b border-gray-200">
+      {showingSaved && !loading && (
+        <div role="status" className="border-b border-amber-300 bg-amber-50 px-4 py-2 text-center text-sm font-medium text-amber-900">
+          No connection — showing stops saved on this phone
+        </div>
+      )}
+
+      {list.length > 0 && (
+        download?.running ? (
+          <div className="border-b border-slate-200 bg-white px-4 py-2 text-sm text-slate-800" role="status">
+            <div className="flex justify-between font-medium">
+              <span>Saving stops for offline use…</span>
+              <span>{download.done + download.failed} of {download.total}</span>
+            </div>
+            <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+              <div
+                className="h-full rounded-full bg-slate-800 transition-all"
+                style={{ width: `${Math.round(((download.done + download.failed) / Math.max(1, download.total)) * 100)}%` }}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className={`flex min-h-11 items-center justify-between border-b px-4 py-1 text-sm font-medium ${
+            readyCount >= list.length ? 'border-green-200 bg-green-50 text-green-800' : 'border-amber-200 bg-amber-50 text-amber-900'
+          }`}>
+            <span>
+              {readyCount >= list.length
+                ? `All ${list.length} stops ready offline`
+                : `${readyCount} of ${list.length} stops ready offline`}
+            </span>
+            {readyCount < list.length && (
+              <button
+                onClick={() => startDownload(date, list)}
+                className="min-h-9 rounded-lg bg-amber-500 px-3 text-sm font-semibold text-black"
+              >
+                {download?.failed ? 'Retry' : 'Download'}
+              </button>
+            )}
+          </div>
+        )
+      )}
+
+      {bins.length > 0 && (
+        <div className="border-b border-slate-200 bg-white px-4 py-2">
           <Bins list={bins} />
         </div>
+      )}
 
-        {/* LIST SECTION */}
-        <div className=" flex-1 max-h-200 overflow-y-scroll p-0 space-y-0 bg-white pb-500">
-        	{
-        		loading ? 
-        			<div className = "pt-15"> 
-        				<p className = "text-slate-500 font-bold text-center "> Loading Stops </p>
-        				<WaterLoader />
-        			</div>
-        		: 
-        		<>
-        			{
-  		          list.length ?
-  		            <ListSorted  
-  		              stops={list}
-  		              reloadList={() => handleDateChange(myDate)}
-                    onSelectStop = {onSelectStop}
-  		            />
-  		          :
-  		            <div className = "p-10 rounded-xl shadow">
-  		              <p className = "text-slate-500 font-bold text-center ">No Stops To Show </p>
-  		            </div>
-  		        }
-        		</>
-        	}
-        </div>
-      </DateProvider>
+      {/* LIST */}
+      <section className="px-4 pt-2" aria-label="Stops">
+        {loading ? (
+          <SkeletonCards count={4} className="pt-2" />
+        ) : list.length ? (
+          <>
+            {refreshing && !showingSaved && (
+              <div className="flex justify-end"><UpdatingHint show /></div>
+            )}
+            <ListSorted
+              stops={list}
+              onSelectStop={onSelectStop}
+              query={query}
+              hideCompleted={hideCompleted}
+              assemblyCounts={assemblyCounts}
+            />
+          </>
+        ) : (
+          <div className="mt-4 rounded-2xl bg-white p-8 text-center">
+            <p className="font-semibold text-slate-800">No stops on this day</p>
+            <p className="mt-1 text-sm text-slate-600">Use the arrows to check another day.</p>
+          </div>
+        )}
+      </section>
     </div>
-
   )
 }

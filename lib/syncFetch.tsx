@@ -1,4 +1,5 @@
 import { getFreshToken, getRefreshToken, refreshAccessToken } from './auth'
+import { messageFromBody } from './api'
 
 // -------------------------------------------------------
 // Request helper for the sync engine.
@@ -76,9 +77,9 @@ async function send(url: string, { method = 'GET', body, idempotencyKey }: SyncR
 
   if (response.ok) return data
 
-  const message = data?.message || data?.err?.message || `Server responded ${response.status}`
+  const message = messageFromBody(data) || `Server responded ${response.status}`
   const s = response.status
-  if (s === 401 || s === 403) throw new SyncError('auth', 'Login expired', s)
+  if (s === 401 || s === 403) throw new SyncError('auth', s === 403 ? message : 'Login expired', s)
   // 409 = the server is still processing an earlier attempt with this Idempotency-Key
   if (s === 408 || s === 409 || s === 429 || s >= 500) throw new SyncError('transient', message, s)
   throw new SyncError('permanent', message, s)

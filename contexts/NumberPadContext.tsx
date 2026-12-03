@@ -1,18 +1,26 @@
 'use client';
-import { createContext, useContext, useState, useEffect } from "react";
+import { createContext, useContext, useState } from "react";
+
+// The on-screen number pad and the reading it is typing into.
+// A field calls setTarget(name, currentValue, label) when tapped; the pad docks
+// at the bottom of the report and writes back through fieldValue.
 
 export type NumberPadContextType = {
   targetName: string | null;
+  targetLabel: string;
   fieldValue: string;
-  setTarget: (name: string, value: string) => void;
+  setTarget: (name: string, value?: string, label?: string) => void;
   updateValue: (value: string) => void;
+  clearTarget: () => void;
 };
 
 export const NumberPadContext = createContext<NumberPadContextType>({
   targetName: null,
+  targetLabel: "",
   fieldValue: "",
   setTarget: () => {},
   updateValue: () => {},
+  clearTarget: () => {},
 });
 
 export function useNumberPad() {
@@ -21,32 +29,24 @@ export function useNumberPad() {
 
 export function NumberPadProvider({ children }: { children: React.ReactNode }) {
   const [targetName, setTargetName] = useState<string | null>(null);
+  const [targetLabel, setTargetLabel] = useState("");
   const [fieldValue, setFieldValue] = useState("");
 
-  useEffect(()=>{
-    console.log("This is the target name: ", targetName, fieldValue)
-  }, [targetName])
-
-  const setTarget = (name: string, value: string) => {
-    console.log("name and value in context: ", name, value)
+  const setTarget = (name: string, value = "", label = "") => {
     setTargetName(name);
-    setFieldValue(value || "");
+    setTargetLabel(label || name);
+    // keep the reading that's there - the pad edits it, it doesn't wipe it
+    setFieldValue(value === null || value === undefined ? "" : String(value));
   };
 
-  const updateValue = (value: string) => {
-    console.log("Got this value from number pad: ", value)
-    setFieldValue(value);
+  const clearTarget = () => {
+    setTargetName(null);
+    setTargetLabel("");
+    setFieldValue("");
   };
 
   return (
-    <NumberPadContext.Provider
-      value={{
-        targetName,
-        fieldValue,
-        setTarget,
-        updateValue,
-      }}
-    >
+    <NumberPadContext.Provider value={{ targetName, targetLabel, fieldValue, setTarget, updateValue: setFieldValue, clearTarget }}>
       {children}
     </NumberPadContext.Provider>
   );

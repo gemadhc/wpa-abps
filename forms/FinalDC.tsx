@@ -27,6 +27,7 @@ export default function FinalDC({report, onTargetChange, onReportChange}){
 			<h3> Check #1 </h3>
 			<InputWithLabel
 		        labelName="repair_rpa_double_c1_psid"
+		        heading="Repair Check #1"
 		        labelGreater="Tight"
 		        labelLess="Leaked"
 		        breakpoint={1.0}
@@ -35,6 +36,7 @@ export default function FinalDC({report, onTargetChange, onReportChange}){
 			<h3> Check #2 </h3>
 			<InputWithLabel
 		        labelName="repair_rpa_double_c2_psid"
+		        heading="Repair Check #2"
 		        labelGreater="Tight"
 		        labelLess="Leaked"
 		        breakpoint={1.0}
