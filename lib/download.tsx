@@ -1,5 +1,7 @@
 import { getDB, getMeta, setMeta } from './db'
 import { getAllOps } from './outbox'
+import { businessDate, shiftDate } from './dates'
+import { cleanupOldDrafts } from './reportDrafts'
 
 import { requestServices } from '../actions/stop'
 import { requestBilling, requestInvoice, requestItems, requestQuickbooksID } from '../actions/invoice'
@@ -93,11 +95,8 @@ export function downloadDay(date: string, stops: any[], onProgress?: (p: Downloa
   return current
 }
 
-const daysAgo = (n: number) => {
-  const d = new Date()
-  d.setDate(d.getDate() - n)
-  return d.toISOString().split('T')[0] // same "yyyy-MM-dd" as DateContext
-}
+// same Pacific-time "yyyy-MM-dd" as DateContext
+const daysAgo = (n: number) => shiftDate(businessDate(), n)
 
 /**
  * Remove saved days older than KEEP_DAYS. A stop and everything saved for it
@@ -145,4 +144,7 @@ export async function cleanupOldDays(keepDays = KEEP_DAYS) {
     const match = /^bins:(\d{4}-\d{2}-\d{2})$/.exec(m.key)
     if (match && match[1] < cutoff) await db.delete('meta', m.key)
   }
+
+  // unsaved report entries nobody came back to
+  await cleanupOldDrafts()
 }

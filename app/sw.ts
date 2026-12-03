@@ -25,7 +25,8 @@ declare const self: WorkerGlobalScope & typeof globalThis;
 const neverCache = ({ url, request, sameOrigin }: { url: URL; request: Request; sameOrigin: boolean }) =>
   !sameOrigin &&
   (request.headers.has("Authorization") ||
-    /(^|\.)abps-erp\.com$|(^|\.)intuit\.com$|(^|\.)powerplatform\.com$|^routes\.googleapis\.com$/.test(url.hostname));
+    // paytrace.com: card fields and Protect.js are always fetched fresh
+    /(^|\.)abps-erp\.com$|(^|\.)intuit\.com$|(^|\.)paytrace\.com$|(^|\.)powerplatform\.com$|^routes\.googleapis\.com$/.test(url.hostname));
 
 const serwist = new Serwist({
   precacheEntries: self.__SW_MANIFEST,

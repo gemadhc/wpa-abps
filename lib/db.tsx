@@ -103,6 +103,11 @@ export async function setMeta(key: string, value: any) {
   await db.put('meta', { key, value })
 }
 
+export async function deleteMeta(key: string) {
+  const db = await getDB()
+  await db.delete('meta', key)
+}
+
 export async function monitorMemory(){
   const quota = await navigator.storage.estimate();
   const usedMB = (quota.usage / 1024 / 1024).toFixed(2);

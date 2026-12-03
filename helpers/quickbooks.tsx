@@ -1,3 +1,5 @@
+import { businessDate } from '../lib/dates';
+
 export  const getLine = (lineItems) => {
     return lineItems
       .filter((item) => item.qb_id)
@@ -10,7 +12,7 @@ export  const getLine = (lineItems) => {
           DetailType: 'SalesItemLineDetail',
           Description: item.description || 'Item',
           SalesItemLineDetail: {
-            /*ItemRef: { value: item.qb_id.toString() },*/
+            ItemRef: { value: item.qb_id.toString() }, // the QuickBooks item (same as the office portal)
             Qty: quantity,
             UnitPrice: unitPrice,
             TaxCodeRef: item.taxable ? { value: 'TAX' } : { value: 'NON' },
@@ -57,7 +59,53 @@ export const customerReference = ( customer) =>{
     },
   ];
 
-  export const getTxnDate = () => new Date().toISOString().split('T')[0];
+  // Pacific-time date: toISOString() (UTC) dated evening payments tomorrow
+  export const getTxnDate = () => businessDate();
+
+// -------------------------------------------------------
+// Sales receipt (same shape as the office portal's getSalesBody)
+// -------------------------------------------------------
+
+export type ReceiptPayment =
+  | { method: 'CARD'; merchant: 'paytrace' | 'quickbooks'; transactionId: string | number }
+  | { method: 'CASH' }
+  | { method: 'CHECK'; checkNumber: string }
+
+const METHOD_REF = {
+  CARD: { value: process.env.VISA_METHOD_REF, name: 'Visa' },
+  CASH: { value: process.env.CASH_METHOD_REF, name: 'Cash' },
+  CHECK: { value: process.env.CHECK_METHOD_REF, name: 'Check' },
+}
+
+/** Line items that can't go on a receipt (not linked to a QuickBooks item). */
+export const unlinkedItems = (lineItems: any[]) => (lineItems || []).filter((item) => !item?.qb_id)
+
+export function buildSalesReceipt({ invoice, address, billing, customerId, lineItems, email, payment }: {
+  invoice: any; address: any; billing: any; customerId: any; lineItems: any[]; email?: string; payment: ReceiptPayment
+}) {
+  const ref = METHOD_REF[payment.method]
+  const merchantName = payment.method === 'CARD' ? (payment.merchant === 'paytrace' ? 'PayTrace' : 'QuickBooks Payments') : null
+  // DocNumber max 21 characters in QuickBooks
+  const docNumber = (payment.method === 'CARD' ? `PP-${payment.transactionId}` : `PP-${invoice?.id}`).slice(0, 21)
+  const receiptEmail = email || billing?.email
+
+  const body: any = {
+    Line: getLine(lineItems),
+    CustomerRef: { value: String(customerId) },
+    TxnDate: getTxnDate(),
+    BillAddr: formatAddress(billing),
+    ShipAddr: formatAddress(address),
+    CustomField: getCustomFields(invoice || {}, address || {}, billing || {}),
+    DocNumber: docNumber,
+    PrivateNote: payment.method === 'CARD'
+      ? `Field card payment via ${merchantName}, transaction ${payment.transactionId}, invoice ${invoice?.id}`
+      : `Field ${payment.method.toLowerCase()} payment, invoice ${invoice?.id}`,
+    BillEmail: receiptEmail ? { Address: receiptEmail } : undefined,
+  }
+  if (ref.value) body.PaymentMethodRef = ref
+  if (payment.method === 'CHECK' && payment.checkNumber) body.PaymentRefNum = String(payment.checkNumber).slice(0, 21)
+  return body
+}
 
 
 

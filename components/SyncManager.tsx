@@ -23,6 +23,7 @@ const LABELS: Record<string, string> = {
   LINE_ITEM_UPDATE: 'Line item change',
   LINE_ITEM_REMOVE: 'Removed line item',
   INVOICE_STATUS: 'Invoice status',
+  SALES_RECEIPT: 'QuickBooks sales receipt',
   STOP_COMPLETE: 'Stop completion',
 };
 
@@ -152,6 +153,9 @@ export default function SyncManager() {
                     <li key={op.seq} className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm">
                       <p className="font-medium">{describe(op)}</p>
                       {op.lastError && <p className="mt-0.5 text-xs text-red-700">{op.lastError}</p>}
+                      {op.type === 'SALES_RECEIPT' && (
+                        <p className="mt-0.5 text-xs text-slate-500">The payment is recorded. If you discard this, the office has to create the receipt in QuickBooks by hand.</p>
+                      )}
                       {op.type !== 'STOP_COMPLETE' && op.stopID != null && (
                         <p className="mt-0.5 text-xs text-slate-500">This stop won't be marked complete until this is resolved.</p>
                       )}

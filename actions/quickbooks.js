@@ -94,6 +94,23 @@ export const isConnected = () => {
   }) 
 }
 
+/** true when QuickBooks Payments can take a card right now. Never throws. */
+export async function quickbooksAvailable(timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchWithJWT(`${quickbooks}/check/is_connected`, { method: "GET", signal: controller.signal });
+    if (!res.ok) return false;
+    let data = await res.json();
+    if (typeof data === "string") data = JSON.parse(data); // the API answers with a JSON string
+    return data?.connected === true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function createToken(card) {
 	const mycard = {
 	  card: {
@@ -120,6 +137,12 @@ export async function createCharge(chargeBodyWithToken, idempotencyKey) {
     res = await charge(chargeBodyWithToken, idempotencyKey);
   } catch (err) {
     const e = new Error("No response from the payment server");
+    e.answered = false;
+    throw e;
+  }
+  if (res.status === 409) {
+    // the first attempt with this key is still running: ask again, same key
+    const e = new Error("The payment is still being processed");
     e.answered = false;
     throw e;
   }

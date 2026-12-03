@@ -63,10 +63,9 @@ export default  function ClientComponent({ reportID, deviceID }) {
       {
         initialReport && initialDevice ? 
           <ReportProvider initialReport={initialReport} initialDevice={initialDevice}>
-            <Results 
-              closeMe={() => setOpenResultsDialog(false)}
-              reloadServices={() => reloadServices()}
-              saving = { (bool) => setSaving(bool)}
+            <Results
+              closeMe={() => window.history.back()}
+              stopID={initialReport.stopID}
             />
           </ReportProvider>
         : 

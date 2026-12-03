@@ -1,10 +1,10 @@
 'use client';
 import { createContext, useContext, useState, useEffect } from "react";
+import { businessDate } from "@/lib/dates";
 
-// 👉 helper to format Date -> "yyyy-MM-dd"
-const formatDate = (date: Date) => {
-  return date.toISOString().split("T")[0];
-};
+// 👉 helper to format Date -> "yyyy-MM-dd" in Pacific time (toISOString() was
+// UTC, so every evening the app showed tomorrow's stops)
+const formatDate = (date: Date) => businessDate(date);
 
 // 👉 helper to normalize input (string | Date)
 const normalizeDate = (value: string | Date) => {

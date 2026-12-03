@@ -20,8 +20,8 @@ export async function getReport(id) {
 export async function updateReport(updates){
 	const reportID = Number(updates.reportID)
 	if (!reportID) {
-		console.error("updateReport: missing reportID", updates)
-		return
+		// used to return quietly: the save looked fine but nothing was saved
+		throw new Error("This report has no report number, so it can't be saved")
 	}
 	const db = await getDB()
 	const tx = db.transaction(['reports', 'outbox'], 'readwrite')

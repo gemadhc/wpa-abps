@@ -23,6 +23,7 @@ export type OpType =
   | 'LINE_ITEM_UPDATE'
   | 'LINE_ITEM_REMOVE'
   | 'INVOICE_STATUS'
+  | 'SALES_RECEIPT'
   | 'STOP_COMPLETE'
 
 export interface OutboxOp {

@@ -8,6 +8,7 @@ import { getFreshToken, getRefreshToken, refreshAccessToken } from './auth'
 
 export const FIELD_API = process.env.SERVER    // .../field
 export const OFFICE_API = process.env.OFFICE   // .../backflow
+export const QUICKBOOKS_API = process.env.QUICKBOOKS // .../quickbooks
 
 const TIMEOUT_MS = 20000
 

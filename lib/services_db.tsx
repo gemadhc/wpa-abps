@@ -55,7 +55,8 @@ export async function updateService(updates){
 export async function updateServiceAssembly(updates) {
 	const db = await getDB();
 	const tx = db.transaction('services', 'readwrite')
-	const myitem = await tx.store.get(updates.stopID);
+	// no stop (report opened by its own link): nothing to update on a stop's list
+	const myitem = updates.stopID == null ? null : await tx.store.get(updates.stopID);
 
 	if (!myitem || !Array.isArray(myitem.list)) { await tx.done; return; }
 

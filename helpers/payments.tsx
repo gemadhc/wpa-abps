@@ -30,3 +30,25 @@ export function keepKeyForRetry({ answered, outcome }: { answered: boolean; outc
   if (!answered) return true
   return outcome === 'unconfirmed'
 }
+
+// -------------------------------------------------------
+// PayTrace sale outcomes (the API's /paytrace/sale answers)
+// -------------------------------------------------------
+
+export type SaleOutcome = 'approved' | 'declined' | 'error' | 'unavailable' | 'unknown' | 'auth'
+
+/** Outcome from the HTTP status when the body doesn't say. */
+export function saleOutcomeFromStatus(status: number): SaleOutcome {
+  if (status >= 200 && status < 300) return 'approved'
+  if (status === 401 || status === 403) return 'auth'       // our login was refused: nothing was sent
+  if (status === 402) return 'declined'
+  if (status === 400 || status === 502) return 'error'
+  if (status === 503) return 'unavailable'
+  return 'unknown'                                           // 504, other 5xx: may have been charged
+}
+
+/** PayTrace definitely did NOT charge the card and QuickBooks can be tried instead. */
+export const canFallBack = (outcome: SaleOutcome) => outcome === 'error' || outcome === 'unavailable'
+
+/** The card may have been charged: block new charges until someone checks. */
+export const mustVerify = (outcome: SaleOutcome) => outcome === 'unknown'

@@ -1,6 +1,6 @@
 import { getDB, getMeta, setMeta } from './db'
 import { getAllOps, enqueue, isTempId, notifyOutboxChanged, OutboxOp } from './outbox'
-import { syncRequest, SyncError, FIELD_API, OFFICE_API } from './syncFetch'
+import { syncRequest, SyncError, FIELD_API, OFFICE_API, QUICKBOOKS_API } from './syncFetch'
 
 // -------------------------------------------------------
 // Sync engine
@@ -221,6 +221,31 @@ const handlers: Record<string, (op: OutboxOp) => Promise<void>> = {
       method: 'PUT',
       body: { id: invoiceID, newStatus: status },
       idempotencyKey: op.opId,
+    })
+  },
+
+  // QuickBooks sales receipt for a payment, then flag the invoice as recorded
+  // in QuickBooks. The op id is the receipt's requestid in QuickBooks, so a
+  // retry after a lost answer returns the same receipt instead of a new one.
+  async SALES_RECEIPT(op) {
+    const p = op.payload
+    if (!p.salesReceiptId) {
+      const raw = await syncRequest(`${QUICKBOOKS_API}/salesreceipt/create`, {
+        method: 'POST',
+        body: p.body,
+        idempotencyKey: op.opId,
+      })
+      const data = typeof raw === 'string' ? JSON.parse(raw) : raw // the API answers with a JSON string
+      const receipt = data?.response?.SalesReceipt
+      if (!receipt?.Id) throw new SyncError('transient', 'QuickBooks did not return the sales receipt')
+      p.salesReceiptId = receipt.Id
+      p.salesReceiptDocNumber = receipt.DocNumber ?? p.body?.DocNumber
+      await saveOp(op) // the flag step below may fail: never create the receipt twice
+    }
+    await syncRequest(`${OFFICE_API}/invoices/inQuickbooks`, {
+      method: 'POST',
+      body: { docNum: p.salesReceiptDocNumber, quickbooksID: p.salesReceiptId, invoiceID: p.invoiceID, type: 'SALES RECEIPT' },
+      idempotencyKey: `${op.opId}-flag`,
     })
   },
 

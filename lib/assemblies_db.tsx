@@ -20,8 +20,8 @@ export async function getAssembly(id) {
 export async function updateAssembly(updates){
 	const assemblyID = updates.assemblyID ?? updates.assembly_id
 	if (assemblyID === undefined || assemblyID === null) {
-		console.error("updateAssembly: missing assembly id", updates)
-		return
+		// used to return quietly: the save looked fine but nothing was saved
+		throw new Error("This assembly has no id, so it can't be saved")
 	}
 	const db = await getDB()
 	const tx = db.transaction(['assemblyList', 'outbox'], 'readwrite')
