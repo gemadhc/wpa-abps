@@ -8,8 +8,8 @@ import Assembly from './Assembly';
 import Initial from './Initial';
 import Final from './Final';
 import NumberPad from './NumberPad';
-import { SyncChip } from './SyncManager';
 import { Button, ConfirmDialog } from './ui';
+import { getStops } from "../lib/stop_db"
 
 import { updateReport } from "../lib/reports_db"
 import { updateAssembly } from "../lib/assemblies_db"
@@ -21,7 +21,7 @@ import { reportIssues, tabHasIssues, ReportTab } from "../lib/reportValidation"
 
 const TABS: ReportTab[] = ['Device', 'Initial', 'Repairs'];
 
-function ResultsBody({ stopID }) {
+function ResultsBody({ stopID }: { stopID?: string | number }) {
   const [activeTab, setActiveTab] = useState<ReportTab>('Device');
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
@@ -32,6 +32,18 @@ function ResultsBody({ stopID }) {
   const { setView, goBack, setLeaveGuard } = useView()
 
   const issues = useMemo(() => reportIssues(formData), [formData]);
+
+  // the stop this report belongs to (saved on the phone), for the address in the header
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- stop rows are untyped
+  const [stop, setStop] = useState<any>(null);
+  useEffect(() => {
+    if (stopID == null) return;
+    let cancelled = false;
+    getStops()
+      .then((stops) => { if (!cancelled) setStop(stops.find((s) => String(s.stopID) === String(stopID)) || null); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [stopID]);
   const backTo: View = stopID != null ? { type: 'stop', stopID } : { type: 'list' };
 
   // ask before leaving with unsaved entries (Back button, phone back button, swipe)
@@ -92,25 +104,36 @@ function ResultsBody({ stopID }) {
     setView(target, { force: true })
   }
 
-  const title = formData?.serial_number ? `SN# ${formData.serial_number}` : 'Test report'
-  const subtitle = [formData?.type, titleCase(formData?.location)].filter(Boolean).join(' · ')
+  const title = formData?.serial_number ? `SN# ${formData.serial_number}` : 'Test report (no serial number yet)'
+  const deviceLine = [formData?.type, formData?.size ? `${formData.size}"` : '', titleCase(formData?.location)].filter(Boolean).join(' · ')
+  const stopAddress = stop
+    ? [titleCase(stop.street), [titleCase(stop.city), stop.state, stop.zipcode].filter(Boolean).join(' ')].filter(Boolean).join(', ')
+    : ''
 
   return (
     <div className="flex min-h-[100dvh] w-full flex-col bg-slate-100 text-slate-900">
       {/* HEADER + TABS */}
       <div className="sticky top-0 z-30 bg-slate-800 pt-safe text-white shadow">
-        <div className="flex items-center gap-2 px-2 py-1">
+        <div className="flex items-center justify-between gap-2 px-2 pt-1">
           <button type="button" onClick={goBack} className="flex min-h-12 shrink-0 items-center gap-1 rounded-xl px-2 font-semibold active:bg-white/10">
             <ChevronLeft className="h-6 w-6" aria-hidden /> Back
           </button>
-          <div className="min-w-0 flex-1">
-            <h1 className="truncate text-base font-bold">{title}</h1>
-            {subtitle && <p className="truncate text-sm text-slate-300">{subtitle}</p>}
-          </div>
-          <SyncChip />
           <Button variant="success" loading={saving} onClick={onSave} className="shrink-0">
             {!saving && <Save className="h-5 w-5" aria-hidden />} Save
           </Button>
+        </div>
+
+        {/* which assembly, at which address - shown in full so the tester can be sure */}
+        <div className="px-4 pb-3 pt-1">
+          <h1 className="text-lg font-bold leading-tight">{title}</h1>
+          {deviceLine && <p className="text-sm text-slate-200">{deviceLine}</p>}
+          {stop && (
+            <p className="mt-1 text-sm text-slate-300">
+              {stop.location_name && <span className="font-semibold text-slate-100">{stop.location_name}</span>}
+              {stop.location_name && stopAddress ? ' — ' : ''}
+              {stopAddress}
+            </p>
+          )}
         </div>
 
         <div role="tablist" aria-label="Report sections" className="flex bg-slate-700">

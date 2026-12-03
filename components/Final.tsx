@@ -39,11 +39,6 @@ export default function Final(){
 
 	return (
 		<div className="space-y-6">
-			{!formData?.initialTest_fail && (
-				<p className="rounded-xl bg-slate-200 p-3 text-sm text-slate-800">
-					Only needed when the initial test failed.
-				</p>
-			)}
 			<Parts />
 			{renderDeviceForm()}
 			<FinalSystem />

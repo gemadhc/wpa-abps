@@ -2,7 +2,7 @@
 
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Loader2, Check, AlertCircle, LockKeyhole, RefreshCw, ShieldCheck, CreditCard, Save } from 'lucide-react';
+import { Loader2, Check, AlertCircle, LockKeyhole, RefreshCw, ShieldCheck, CreditCard, Save, Banknote, FileText, CheckCircle2, ChevronDown, WifiOff } from 'lucide-react';
 import { recordPayment, receiptPending } from "../lib/invoice_db";
 import { buildSalesReceipt, unlinkedItems, ReceiptPayment } from "../helpers/quickbooks";
 import { runSync } from "../lib/sync";
@@ -11,6 +11,8 @@ import { createToken, createCharge } from "../actions/quickbooks.js";
 import { createPayTraceSale } from "../actions/paytrace.js";
 import { useCardMerchant } from "../lib/useCardMerchant";
 import { PROTECT_CONTAINER_ID, validateFields, tokenizeCard, resetFields } from "../lib/paytrace";
+import { money } from "../lib/format";
+import { Button } from "./ui";
 
 // -------------------------------------------------------
 // Payment screen: card (PayTrace, QuickBooks as fallback), cash, check.
@@ -21,10 +23,17 @@ import { PROTECT_CONTAINER_ID, validateFields, tokenizeCard, resetFields } from 
 //    the SAME charge instead of charging twice
 //  - the invoice is marked PAID only when the merchant approved the money
 //  - PayTrace "couldn't confirm" blocks new charges until the office checks
+//  - while a charge is running or unconfirmed the method can't be switched
+//    (no cash on top of a card charge) and the parent is told not to close
+//    the screen (closing would forget the pending charge's key)
 // -------------------------------------------------------
 
 type StepId = 'validate' | 'secure' | 'charge' | 'save'
 type StepStatus = 'pending' | 'loading' | 'success' | 'error'
+type PaymentType = 'CARD' | 'CASH' | 'CHECK'
+
+/** what the payment screen needs from the dialog around it */
+export type PaymentLock = 'processing' | 'unconfirmed' | null
 
 const STEP_LABELS: Record<StepId, string> = {
   validate: 'Checking card details',
@@ -35,12 +44,54 @@ const STEP_LABELS: Record<StepId, string> = {
 const STEP_ICONS = { validate: ShieldCheck, secure: LockKeyhole, charge: CreditCard, save: Save }
 const STEP_ORDER: StepId[] = ['validate', 'secure', 'charge', 'save']
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- charge request bodies differ per merchant
 type Pending = { merchant: 'paytrace' | 'quickbooks'; key: string; body: any }
 
 // sales receipt after a payment: none (no QuickBooks customer), creating now,
 // created, queued (uploads later), failed (see the sync panel)
 type ReceiptState = 'none' | 'creating' | 'created' | 'queued' | 'failed'
 const RECEIPT_WAIT_MS = 15000
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const METHODS: { id: PaymentType; label: string; Icon: typeof CreditCard }[] = [
+  { id: 'CARD', label: 'Card', Icon: CreditCard },
+  { id: 'CASH', label: 'Cash', Icon: Banknote },
+  { id: 'CHECK', label: 'Check', Icon: FileText },
+]
+
+const inputClass = (error?: string) =>
+  `min-h-12 w-full rounded-xl border bg-white px-3 text-base text-slate-900 outline-none focus:ring-2 focus:ring-slate-800 disabled:bg-slate-100 ${
+    error ? 'border-red-600' : 'border-slate-300'
+  }`
+
+/** Label above the control (never inside it), with an inline error under it. */
+function Field({ id, label, error, hint, children }: { id: string; label: string; error?: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <label htmlFor={id} className="text-sm font-semibold text-slate-700">{label}</label>
+      {children}
+      {error ? (
+        <p id={`${id}-error`} className="text-sm text-red-700">{error}</p>
+      ) : hint ? (
+        <p className="text-sm text-slate-600">{hint}</p>
+      ) : null}
+    </div>
+  )
+}
+
+/** Native select with the label outside and our own arrow (phones centre the value, so labels can't sit inside). */
+function Select({ id, value, onChange, disabled, children }: { id: string; value: string; onChange: (e: React.ChangeEvent<HTMLSelectElement>) => void; disabled?: boolean; children: React.ReactNode }) {
+  return (
+    <div className="relative">
+      <select id={id} name={id} value={value} onChange={onChange} disabled={disabled} className={`${inputClass()} appearance-none pr-10`}>
+        {children}
+      </select>
+      <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-500" aria-hidden />
+    </div>
+  )
+}
+
+const groupCardNumber = (raw: string) => raw.replace(/\D/g, '').slice(0, 19).replace(/(\d{4})(?=\d)/g, '$1 ')
 
 export default function PaymentApp({
   amount,
@@ -51,30 +102,37 @@ export default function PaymentApp({
   invoice,
   customer,
   reload,
-  closeMe
+  closeMe,
+  onLockChange,
 }) {
 
   const currentDate = new Date();
 
   const months = useMemo(() => ([
-    { value: "01", label: "Jan" }, { value: "02", label: "Feb" },
-    { value: "03", label: "Mar" }, { value: "04", label: "Apr" },
-    { value: "05", label: "May" }, { value: "06", label: "Jun" },
-    { value: "07", label: "Jul" }, { value: "08", label: "Aug" },
-    { value: "09", label: "Sep" }, { value: "10", label: "Oct" },
-    { value: "11", label: "Nov" }, { value: "12", label: "Dec" }
+    { value: "01", label: "01 – Jan" }, { value: "02", label: "02 – Feb" },
+    { value: "03", label: "03 – Mar" }, { value: "04", label: "04 – Apr" },
+    { value: "05", label: "05 – May" }, { value: "06", label: "06 – Jun" },
+    { value: "07", label: "07 – Jul" }, { value: "08", label: "08 – Aug" },
+    { value: "09", label: "09 – Sep" }, { value: "10", label: "10 – Oct" },
+    { value: "11", label: "11 – Nov" }, { value: "12", label: "12 – Dec" }
   ]), []);
 
   const years = useMemo(() => {
     const currentYear = currentDate.getFullYear();
-    return Array.from({ length: 30 }, (_, i) => String(currentYear + i));
+    return Array.from({ length: 20 }, (_, i) => String(currentYear + i));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const [paymentType, setPaymentType] = useState('CARD');
+  // no signal when the screen opens: start on cash (cards need a connection)
+  const [paymentType, setPaymentType] = useState<PaymentType>(() =>
+    typeof navigator !== 'undefined' && navigator.onLine === false ? 'CASH' : 'CARD'
+  );
   const [paid, setPaid] = useState(false);
+  const [paidMethod, setPaidMethod] = useState<PaymentType | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [cashAmount, setCashAmount] = useState(amount);
+  const [cashReceived, setCashReceived] = useState('');
   const [checkNumber, setCheckNumber] = useState('');
+  const [errors, setErrors] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<{ message: string; type: string; details?: string[] }>({ message: '', type: '' });
   const [isOnline, setIsOnline] = useState(true);
   const [savedOffline, setSavedOffline] = useState(false); // paid while offline, waiting to upload
@@ -87,6 +145,7 @@ export default function PaymentApp({
   const [hasPending, setHasPending] = useState(false);
   // set once a merchant approved a charge: this screen never charges again
   const chargedRef = useRef(false);
+  const [charged, setCharged] = useState(false); // same, for rendering
   const approvedRef = useRef<ReceiptPayment | null>(null); // the approved charge, for the receipt
   const [receiptState, setReceiptState] = useState<ReceiptState>('none');
 
@@ -104,11 +163,8 @@ export default function PaymentApp({
   const cardActive = paymentType === 'CARD' && isOnline && !paid;
   const card = useCardMerchant(cardActive, isProcessing);
 
-  const inputClass = "peer w-full h-14 rounded-xl border border-gray-300 px-3 pt-5 pb-2 text-base focus:ring-2 focus:ring-green-600 outline-none"
-  const labelClass =  `absolute left-3 top-2 text-xs text-gray-500 transition-all peer-placeholder-shown:top-4 peer-placeholder-shown:text-sm
-        peer-focus:top-2 peer-focus:text-xs peer-focus:text-green-700`
   const [cardData, setCardData] = useState({
-    cardName: '',
+    cardName: billing?.name || '',
     cardNumber: '',
     expiryMonth: String(currentDate.getMonth() + 1).padStart(2, '0'),
     expiryYear: String(currentDate.getFullYear()),
@@ -117,8 +173,15 @@ export default function PaymentApp({
     email: billing?.email || '',
   });
 
+  // a card charge is running, unconfirmed, or approved-but-not-saved: the
+  // method can't change and the dialog must not close
+  const cardLocked = hasPending || needsVerify || charged;
+  const lock: PaymentLock = isProcessing ? 'processing' : cardLocked && !paid ? 'unconfirmed' : null;
+  useEffect(() => { onLockChange?.(lock); }, [lock, onLockChange]);
+
   useEffect(() => {
     setFeedback({ message: '', type: '' });
+    setErrors({});
   }, [paymentType]);
 
   // switched to QuickBooks: the "use QuickBooks instead" offer is done
@@ -137,24 +200,27 @@ export default function PaymentApp({
     return current ? { ...s, [current]: 'error' } : s;
   });
 
-  // ---------------- INPUT COMPONENTS ----------------
+  // ---------------- VALIDATION ----------------
 
-  const FloatingSelect = ({ label, value, onChange, children }) => (
-    <div className="relative">
-      <select
-        value={value}
-        onChange={onChange}
-        disabled={isProcessing}
-        className="peer w-full h-14 rounded-xl border border-gray-300 px-3 pt-5 pb-2 text-base
-        focus:ring-2 focus:ring-green-600 outline-none"
-      >
-        {children}
-      </select>
-      <label className="absolute left-3 top-2 text-xs text-gray-500">
-        {label}
-      </label>
-    </div>
-  );
+  const emailError = () =>
+    !cardData.email.trim() ? 'Enter an email for the receipt.'
+    : !EMAIL_RE.test(cardData.email.trim()) ? 'That email doesn\'t look right.'
+    : '';
+
+  /** inline field errors; returns true when everything is filled in */
+  const validate = (fields: Record<string, string>) => {
+    const found = Object.fromEntries(Object.entries(fields).filter(([, msg]) => msg));
+    setErrors(found);
+    if (Object.keys(found).length) {
+      setFeedback({ message: 'Fix the highlighted fields.', type: 'error' });
+      return false;
+    }
+    return true;
+  };
+
+  const cashDue = Number(amount) || 0;
+  const received = cashReceived === '' ? null : Number(cashReceived);
+  const changeDue = received !== null && !Number.isNaN(received) ? received - cashDue : null;
 
   // ---------------- CORE HELPERS ----------------
 
@@ -174,16 +240,14 @@ export default function PaymentApp({
     // PAID + the sales receipt are saved on the phone and queued in one step:
     // can't fail half-way after the money was taken, and upload when online.
     const receiptBody = customer
-      ? buildSalesReceipt({ invoice, address, billing, customerId: customer, lineItems, email: cardData.email, payment })
+      ? buildSalesReceipt({ invoice, address, billing, customerId: customer, lineItems, email: cardData.email.trim(), payment })
       : null;
     await recordPayment(invoiceID, receiptBody);
     const offline = !navigator.onLine;
     setSavedOffline(offline);
+    setPaidMethod(payment.method as PaymentType);
     setPaid(true);
-    setFeedback({
-      message: offline ? 'Payment saved on this phone — uploads when online' : 'Payment complete',
-      type: 'success',
-    });
+    setFeedback({ message: '', type: '' });
     followReceipt(!!receiptBody, offline); // not awaited: the payment itself is done
   };
 
@@ -208,12 +272,13 @@ export default function PaymentApp({
       closeMe();
       setPaid(false);
       setIsProcessing(false);
-    }, result === 'created' ? 1500 : 3500);
+    }, result === 'created' ? 2000 : 4000);
   };
 
   // card approved: record PAID (the money is taken, so never charge again)
   const recordApproved = async (transactionId: string | number, merchant: 'paytrace' | 'quickbooks') => {
     chargedRef.current = true;
+    setCharged(true);
     approvedRef.current = { method: 'CARD', merchant, transactionId };
     setPending(null);
     step('charge', 'success');
@@ -235,14 +300,15 @@ export default function PaymentApp({
     setFeedback({ message, type, details });
   };
 
-  const safeSubmit = async (fn) => {
+  const safeSubmit = async (fn: () => Promise<unknown>) => {
     if (isProcessing) return;
     setIsProcessing(true);
     try {
       await fn();
-    } catch (err: any) {
+    } catch (err) {
       console.error(err);
-      stop(err?.message ? `Something went wrong: ${err.message}` : 'Something went wrong');
+      const message = err instanceof Error ? err.message : '';
+      stop(message ? `Something went wrong: ${message}` : 'Something went wrong');
     }
   };
 
@@ -288,8 +354,8 @@ export default function PaymentApp({
     if (card.phase !== 'ready') return stop('The secure card form is still loading.');
 
     step('validate', 'loading');
-    const errors = await validateFields();
-    if (errors.length) return stop('Check the card details:', 'error', errors);
+    const fieldErrors = await validateFields();
+    if (fieldErrors.length) return stop('Check the card details:', 'error', fieldErrors);
     step('validate', 'success');
 
     step('secure', 'loading');
@@ -304,11 +370,11 @@ export default function PaymentApp({
         ...tokens,
         invoice_id: invoiceID,
         billing: {
-          name: cardData.cardName,
+          name: cardData.cardName.trim(),
           street: billing?.street,
           city: billing?.city,
           state: billing?.state,
-          zip: cardData.zip,
+          zip: cardData.zip.trim(),
         },
       },
     };
@@ -323,12 +389,13 @@ export default function PaymentApp({
     let charge;
     try {
       charge = await createCharge(pending.body, pending.key);
-    } catch (err: any) {
-      if (!keepKeyForRetry({ answered: err?.answered !== false })) setPending(null);
+    } catch (err) {
+      const e = err as { answered?: boolean; message?: string };
+      if (!keepKeyForRetry({ answered: e?.answered !== false })) setPending(null);
       return stop(
-        err?.answered === false
+        e?.answered === false
           ? "We couldn't confirm the charge (connection problem). Tap “Check payment” — the card won't be charged twice."
-          : `Card not charged: ${err?.message || 'payment failed'}`
+          : `Card not charged: ${e?.message || 'payment failed'}`
       );
     }
 
@@ -345,17 +412,22 @@ export default function PaymentApp({
 
   const payWithQuickbooks = async () => {
     step('validate', 'loading');
-    if (!cardData.cardNumber || !cardData.cvv) return stop('Enter the card number and CVV.');
+    const digits = cardData.cardNumber.replace(/\D/g, '');
+    const ok = validate({
+      cardNumber: digits.length < 13 ? 'Enter the full card number.' : '',
+      cvv: !/^\d{3,4}$/.test(cardData.cvv) ? 'Enter the 3 or 4 digit security code.' : '',
+    });
+    if (!ok) return stop('Check the card details.');
     step('validate', 'success');
 
     step('secure', 'loading');
     let tokenRes;
     try {
-      tokenRes = await createToken(cardData);
+      tokenRes = await createToken({ ...cardData, cardNumber: digits });
     } catch {
       return stop("Couldn't reach the card processor. Check the connection and try again.");
     }
-    if (!tokenRes?.value) return stop('Invalid card — check the number, expiry and CVV.');
+    if (!tokenRes?.value) return stop('Invalid card — check the number, expiry and security code.');
     step('secure', 'success');
 
     const pending: Pending = {
@@ -369,8 +441,8 @@ export default function PaymentApp({
 
   // ---------------- HANDLERS ----------------
 
-  const handleCardPayment = (e) => safeSubmit(async () => {
-    e.preventDefault();
+  const handleCardPayment = (e?: React.FormEvent) => safeSubmit(async () => {
+    e?.preventDefault();
     setFeedback({ message: '', type: '' });
     setOfferFallback(false);
 
@@ -406,9 +478,14 @@ export default function PaymentApp({
       return setFeedback({ message: problem, type: 'error' });
     }
 
-    if (!cardData.cardName || !cardData.zip || !cardData.email) {
+    const filled = validate({
+      cardName: !cardData.cardName.trim() ? 'Enter the name on the card.' : '',
+      zip: !/^\d{5}(-?\d{4})?$/.test(cardData.zip.trim()) ? 'Enter the 5-digit billing ZIP code.' : '',
+      email: emailError(),
+    });
+    if (!filled) {
       setIsProcessing(false);
-      return setFeedback({ message: 'Fill in the name on the card, billing ZIP code and email.', type: 'error' });
+      return;
     }
 
     setSteps({});
@@ -418,42 +495,55 @@ export default function PaymentApp({
     setFeedback({ message: 'Card payments are not available right now.', type: 'error' });
   });
 
-  const handleChange = (e) =>{
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
-    setCardData((prev) => ({ ...prev, [name]: value }))
+    const next = name === 'cardNumber' ? groupCardNumber(value)
+      : name === 'cvv' ? value.replace(/\D/g, '').slice(0, 4)
+      : name === 'zip' ? value.replace(/[^\d-]/g, '').slice(0, 10)
+      : value;
+    setCardData((prev) => ({ ...prev, [name]: next }));
+    clearError(name);
+  };
+
+  function clearError(name: string) {
+    if (errors[name]) setErrors((prev) => { const rest = { ...prev }; delete rest[name]; return rest; });
   }
 
-  const handleCashPayment = (e) => safeSubmit(async () => {
-    e.preventDefault();
+  const handleCashPayment = (e?: React.FormEvent) => safeSubmit(async () => {
+    e?.preventDefault();
+    setFeedback({ message: '', type: '' });
 
-    if (!cardData.email || !cashAmount) {
-      setIsProcessing(false);
-      return setFeedback({ message: 'Missing info', type: 'error' });
-    }
+    const ok = validate({
+      email: emailError(),
+      cashReceived: received !== null && (Number.isNaN(received) || received < cashDue)
+        ? `Less than the ${money(cashDue)} due — collect the full amount.`
+        : '',
+    });
+    if (!ok) { setIsProcessing(false); return; }
     const problem = receiptProblem();
     if (problem) {
       setIsProcessing(false);
       return setFeedback({ message: problem, type: 'error' });
     }
 
-    setFeedback({ message: 'Recording cash...', type: 'info' });
     await finishSuccess({ method: 'CASH' });
   });
 
-  const handleCheckPayment = (e) => safeSubmit(async () => {
-    e.preventDefault();
+  const handleCheckPayment = (e?: React.FormEvent) => safeSubmit(async () => {
+    e?.preventDefault();
+    setFeedback({ message: '', type: '' });
 
-    if (!cardData.email || !checkNumber) {
-      setIsProcessing(false);
-      return setFeedback({ message: 'Missing info', type: 'error' });
-    }
+    const ok = validate({
+      checkNumber: !checkNumber ? 'Enter the check number.' : '',
+      email: emailError(),
+    });
+    if (!ok) { setIsProcessing(false); return; }
     const problem = receiptProblem();
     if (problem) {
       setIsProcessing(false);
       return setFeedback({ message: problem, type: 'error' });
     }
 
-    setFeedback({ message: 'Recording check...', type: 'info' });
     await finishSuccess({ method: 'CHECK', checkNumber });
   });
 
@@ -478,105 +568,154 @@ export default function PaymentApp({
   const merchantLabel = card.merchant === 'paytrace' ? 'PayTrace' : card.merchant === 'quickbooks' ? 'QuickBooks' : null;
   const cardBlocked = paymentType === 'CARD' && (
     !isOnline ||
-    (!chargedRef.current && !hasPending && (needsVerify || card.phase !== 'ready'))
+    (!charged && !hasPending && (needsVerify || card.phase !== 'ready'))
   );
 
   const payLabel = isProcessing
-    ? 'Processing...'
-    : paymentType !== 'CARD'
-      ? `Pay $${amount}`
-      : !isOnline
-        ? 'Card needs a connection'
-        : chargedRef.current
-          ? 'Retry saving payment'
-          : hasPending
-            ? 'Check payment'
-            : needsVerify
-              ? 'Waiting for the office'
-              : card.phase === 'connecting' || card.phase === 'checking-qb' || card.phase === 'idle'
-                ? 'Connecting…'
-                : card.phase === 'unavailable'
-                  ? 'Cards unavailable'
-                  : card.phase === 'expired'
-                    ? 'Secure form timed out'
-                    : `Pay $${amount}`;
+    ? 'Processing…'
+    : paymentType === 'CASH'
+      ? `Record cash · ${money(amount)}`
+      : paymentType === 'CHECK'
+        ? `Record check${checkNumber ? ` #${checkNumber}` : ''} · ${money(amount)}`
+        : !isOnline
+          ? 'Card needs a connection'
+          : charged
+            ? 'Retry saving payment'
+            : hasPending
+              ? 'Check payment'
+              : needsVerify
+                ? 'Waiting for the office'
+                : card.phase === 'connecting' || card.phase === 'checking-qb' || card.phase === 'idle'
+                  ? 'Connecting…'
+                  : card.phase === 'unavailable'
+                    ? 'Cards unavailable'
+                    : card.phase === 'expired'
+                      ? 'Secure form timed out'
+                      : `Charge ${money(amount)}`;
 
+  const submit = paymentType === 'CARD' ? handleCardPayment : paymentType === 'CASH' ? handleCashPayment : handleCheckPayment;
   const showSteps = paymentType === 'CARD' && Object.keys(steps).length > 0;
+  const err = (name: string) => errors[name];
+  const describedBy = (name: string) => (errors[name] ? `${name}-error` : undefined);
+
+  const emailField = (
+    <Field id="email" label="Email for the receipt" error={err('email')}>
+      <input
+        id="email"
+        name="email"
+        type="email"
+        inputMode="email"
+        autoComplete="email"
+        autoCapitalize="none"
+        spellCheck={false}
+        value={cardData.email}
+        onChange={handleChange}
+        disabled={isProcessing}
+        aria-invalid={!!err('email')}
+        aria-describedby={describedBy('email')}
+        className={inputClass(err('email'))}
+      />
+    </Field>
+  );
 
   return (
-    <div className="relative bg-white max-w-md mx-auto h-full flex flex-col">
+    <div className="relative mx-auto flex h-full w-full max-w-md flex-col bg-white text-slate-900">
 
-      {/* SUCCESS OVERLAY */}
+      {/* SUCCESS */}
       <AnimatePresence>
         {paid && (
-          <motion.div className="absolute inset-0 bg-white flex flex-col items-center justify-center gap-2 z-50 px-6 text-center">
-            <div className="text-xl font-bold text-green-700">Paid</div>
-            {merchantLabel && paymentType === 'CARD' && (
-              <div className="text-sm text-gray-500">Card processed by {merchantLabel}</div>
-            )}
+          <motion.div
+            role="status"
+            aria-live="assertive"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-2 bg-white px-6 text-center"
+          >
+            <CheckCircle2 className="animate-pop-in h-20 w-20 text-green-600" aria-hidden />
+            <div className="text-2xl font-bold text-green-800">Paid {money(amount)}</div>
+            <div className="text-base text-slate-700">
+              {paidMethod === 'CARD' ? `Card${merchantLabel ? ` · processed by ${merchantLabel}` : ''}`
+                : paidMethod === 'CASH' ? `Cash${changeDue && changeDue > 0 ? ` · change due ${money(changeDue)}` : ''}`
+                : `Check #${checkNumber}`}
+            </div>
             {savedOffline && (
-              <div className="text-sm text-amber-700">Saved on this phone — uploads when online</div>
+              <div className="text-sm text-amber-800">Saved on this phone — uploads when you have signal</div>
             )}
             <ReceiptStatus state={receiptState} />
             {receiptState !== 'creating' && (
-              <button
-                type="button"
-                onClick={() => { closeMe(); setPaid(false); setIsProcessing(false); }}
-                className="mt-3 rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700"
-              >
-                Close
-              </button>
+              <Button variant="secondary" size="lg" className="mt-3" onClick={() => { closeMe(); setPaid(false); setIsProcessing(false); }}>
+                Done
+              </Button>
             )}
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* PROCESSING OVERLAY: progress steps; blocks the screen mid-charge */}
+      {/* PROCESSING: progress steps; blocks the screen mid-charge */}
       {isProcessing && paymentType === 'CARD' && (
-        <div className="absolute inset-0 z-40 flex items-center justify-center bg-white/90 px-6" aria-live="polite" aria-busy="true">
-          <div className="w-full max-w-xs rounded-2xl border border-gray-200 bg-white p-5 shadow-lg">
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-white/90 px-6" role="alertdialog" aria-live="polite" aria-busy="true" aria-label="Processing payment">
+          <div className="w-full max-w-xs rounded-2xl border border-slate-200 bg-white p-5 shadow-lg">
             <div className="mb-4 flex items-center gap-2 text-base font-semibold">
-              <Loader2 className="h-5 w-5 animate-spin text-green-700" />
-              Processing ${amount}
+              <Loader2 className="h-5 w-5 animate-spin text-slate-800" aria-hidden />
+              Charging {money(amount)}
             </div>
             <StepList steps={steps} merchant={merchantLabel} />
-            <p className="mt-4 flex items-center gap-1.5 text-xs text-gray-500">
-              <LockKeyhole className="h-3.5 w-3.5" /> Don't close this screen or lock the phone.
+            <p className="mt-4 flex items-center gap-1.5 text-sm text-slate-700">
+              <LockKeyhole className="h-4 w-4" aria-hidden /> Don&apos;t close this screen or lock the phone.
             </p>
           </div>
         </div>
       )}
 
-      {/* HEADER */}
-      <div className="p-4 border-b flex gap-10">
+      {/* AMOUNT + METHOD */}
+      <div className="space-y-3 border-b border-slate-200 p-4">
         <div>
-          <div className="text-xs text-gray-500">Amount</div>
-          <div className="text-3xl font-bold">${amount}</div>
+          <p className="text-sm text-slate-600">
+            Amount due{invoiceID ? ` · Invoice #${invoiceID}` : ''}{billing?.name ? ` · ${billing.name}` : ''}
+          </p>
+          <p className="text-4xl font-bold tabular-nums">{money(amount)}</p>
         </div>
 
-        <div className="flex-1">
-          <FloatingSelect
-            label="Payment Type"
-            value={paymentType}
-            onChange={(e) => setPaymentType(e.target.value)}
-          >
-            <option value="CARD">Card</option>
-            <option value="CASH">Cash</option>
-            <option value="CHECK">Check</option>
-          </FloatingSelect>
+        <div role="radiogroup" aria-label="Payment method" className="grid grid-cols-3 gap-2">
+          {METHODS.map(({ id, label, Icon }) => {
+            const selected = paymentType === id;
+            const disabled = isProcessing || paid || (cardLocked && id !== 'CARD');
+            return (
+              <button
+                key={id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                disabled={disabled}
+                onClick={() => setPaymentType(id)}
+                className={`flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-xl border-2 text-sm font-semibold transition disabled:opacity-40 ${
+                  selected ? 'border-slate-800 bg-slate-800 text-white' : 'border-slate-300 bg-white text-slate-800'
+                }`}
+              >
+                <Icon className="h-5 w-5" aria-hidden />
+                {label}
+                {id === 'CARD' && !isOnline && <span className="text-xs font-normal">needs signal</span>}
+              </button>
+            );
+          })}
         </div>
+        {cardLocked && !paid && (
+          <p className="text-sm text-slate-700">
+            A card charge is in progress for this invoice — finish it before choosing another method.
+          </p>
+        )}
       </div>
 
       {/* BODY */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4 pb-32">
+      <div className="flex-1 space-y-4 overflow-y-auto p-4">
 
         {feedback.message && (
-          <div role={feedback.type === 'error' ? 'alert' : 'status'} className={`text-sm p-3 rounded-lg ${
+          <div role={feedback.type === 'error' ? 'alert' : 'status'} className={`rounded-xl p-3 text-sm ${
             feedback.type === 'error'
-              ? 'bg-red-50 text-red-700'
+              ? 'bg-red-50 text-red-800'
               : feedback.type === 'success'
-              ? 'bg-green-50 text-green-700'
-              : 'bg-blue-50 text-blue-700'
+              ? 'bg-green-50 text-green-800'
+              : 'bg-slate-100 text-slate-800'
           }`}>
             {feedback.message}
             {feedback.details && feedback.details.length > 0 && (
@@ -589,13 +728,14 @@ export default function PaymentApp({
 
         {/* the last attempt's steps stay visible after a failure */}
         {showSteps && !isProcessing && !paid && (
-          <div className="rounded-lg border border-gray-200 p-3">
+          <div className="rounded-xl border border-slate-200 p-3">
             <StepList steps={steps} merchant={merchantLabel} />
           </div>
         )}
 
         {paymentType === 'CARD' && !isOnline && (
-          <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+          <div className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+            <WifiOff className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
             No connection — card payments need signal. Cash and check can be recorded now and upload later.
           </div>
         )}
@@ -611,225 +751,207 @@ export default function PaymentApp({
         )}
 
         {paymentType === 'CARD' && offerFallback && !isProcessing && (
-          <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-            PayTrace couldn't take this card. You can charge it through QuickBooks instead (the card will need to be entered again).
-            <button
-              type="button"
-              onClick={switchToQuickbooks}
-              className="mt-2 block w-full rounded-lg bg-amber-500 py-2 font-semibold text-black"
-            >
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+            PayTrace couldn&apos;t take this card. You can charge it through QuickBooks instead (the card will need to be entered again).
+            <Button variant="warning" block className="mt-2" onClick={switchToQuickbooks}>
               Use QuickBooks instead
-            </button>
+            </Button>
           </div>
         )}
 
         {paymentType === 'CARD' && needsVerify && !isProcessing && (
-          <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800">
-            <p className="font-semibold">Don't charge this card again yet.</p>
-            <p className="mt-1">PayTrace didn't confirm whether invoice {invoiceID} was charged. Ask the office to look it up in PayTrace.</p>
-            <ul className="mt-2 list-disc pl-5 text-xs">
+          <div className="rounded-xl border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+            <p className="font-semibold">Don&apos;t charge this card again yet.</p>
+            <p className="mt-1">PayTrace didn&apos;t confirm whether invoice {invoiceID} was charged. Ask the office to look it up in PayTrace.</p>
+            <ul className="mt-2 list-disc pl-5">
               <li>If it <b>was</b> charged: the office marks the invoice paid.</li>
-              <li>If it <b>wasn't</b>: tap the button below and take the payment again.</li>
+              <li>If it <b>wasn&apos;t</b>: tap the button below and take the payment again.</li>
             </ul>
-            <button
-              type="button"
-              onClick={officeConfirmedNoCharge}
-              className="mt-2 block w-full rounded-lg border border-red-300 bg-white py-2 font-semibold text-red-700"
-            >
+            <Button variant="secondary" block className="mt-2 !text-red-700" onClick={officeConfirmedNoCharge}>
               Office confirmed: not charged — try again
-            </button>
+            </Button>
           </div>
         )}
 
         {paymentType === 'CARD' && isOnline && card.merchant && (
-          <form onSubmit={handleCardPayment} className="space-y-3">
-            <div className = "relative">
+          <form onSubmit={handleCardPayment} className="space-y-4" noValidate>
+            <Field id="cardName" label="Name on card" error={err('cardName')}>
               <input
-                className = {inputClass}
-                name = "cardName"
+                id="cardName"
+                name="cardName"
                 autoComplete="cc-name"
-                placeholder=" "
+                autoCapitalize="words"
                 value={cardData.cardName}
                 onChange={handleChange}
+                disabled={isProcessing || cardLocked}
+                aria-invalid={!!err('cardName')}
+                aria-describedby={describedBy('cardName')}
+                className={inputClass(err('cardName'))}
               />
-              <label className = { labelClass}>Name on Card</label>
-            </div>
+            </Field>
 
             {card.merchant === 'paytrace' && (
-              <div className="relative min-h-[11rem] rounded-xl border border-gray-300 p-2">
-                {/* PayTrace draws its secure card fields in here */}
-                <div id={PROTECT_CONTAINER_ID} className={card.phase === 'ready' ? '' : 'opacity-0'} />
-                {card.phase !== 'ready' && (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-gray-500">
-                    {card.phase === 'expired' ? (
-                      <>
-                        <span>The secure card form timed out.</span>
-                        <button type="button" onClick={card.connect} className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-2 text-xs font-semibold text-white">
-                          <RefreshCw className="h-3.5 w-3.5" /> Reload secure form
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <Loader2 className="h-6 w-6 animate-spin text-green-700" />
-                        Loading secure card form…
-                      </>
-                    )}
-                  </div>
-                )}
+              <div className="flex flex-col gap-1">
+                <span className="text-sm font-semibold text-slate-700">Card details</span>
+                <div className="relative min-h-[11rem] rounded-xl border border-slate-300 p-2">
+                  {/* PayTrace draws its secure card fields in here */}
+                  <div id={PROTECT_CONTAINER_ID} className={card.phase === 'ready' ? '' : 'opacity-0'} />
+                  {card.phase !== 'ready' && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-slate-600">
+                      {card.phase === 'expired' ? (
+                        <>
+                          <span>The secure card form timed out.</span>
+                          <Button onClick={card.connect}><RefreshCw className="h-4 w-4" aria-hidden /> Reload secure form</Button>
+                        </>
+                      ) : (
+                        <>
+                          <Loader2 className="h-6 w-6 animate-spin text-slate-800" aria-hidden />
+                          Loading secure card form…
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
             {card.merchant === 'quickbooks' && (
               <>
-                <div className="relative">
+                <Field id="cardNumber" label="Card number" error={err('cardNumber')}>
                   <input
-                    name = "cardNumber"
+                    id="cardNumber"
+                    name="cardNumber"
                     inputMode="numeric"
                     autoComplete="cc-number"
-                    placeholder=" "
+                    placeholder="1234 5678 9012 3456"
                     value={cardData.cardNumber}
                     onChange={handleChange}
-                    className={ inputClass}
+                    disabled={isProcessing || cardLocked}
+                    aria-invalid={!!err('cardNumber')}
+                    aria-describedby={describedBy('cardNumber')}
+                    className={`${inputClass(err('cardNumber'))} tabular-nums tracking-wider`}
                   />
-                  <label className = {labelClass}> Card Number</label>
-                </div>
-                <div className = "flex gap-2">
-                  <div className="w-full relative">
-                    <select
-                      name = "expiryMonth"
-                      value={cardData.expiryMonth}
-                      onChange={handleChange}
-                      className={ inputClass}
-                    >
+                </Field>
+                <div className="grid grid-cols-3 gap-2">
+                  <Field id="expiryMonth" label="Exp. month">
+                    <Select id="expiryMonth" value={cardData.expiryMonth} onChange={handleChange} disabled={isProcessing || cardLocked}>
                       {months.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
-                    </select>
-                    <label className = {labelClass}> Exp. Month</label>
-                  </div>
-                  <div className="w-full relative">
-                    <select
-                      name = "expiryYear"
-                      value={cardData.expiryYear}
-                      onChange={handleChange}
-                      className={ inputClass}
-                    >
+                    </Select>
+                  </Field>
+                  <Field id="expiryYear" label="Exp. year">
+                    <Select id="expiryYear" value={cardData.expiryYear} onChange={handleChange} disabled={isProcessing || cardLocked}>
                       {years.map(y => <option key={y} value={y}>{y}</option>)}
-                    </select>
-                    <label className = {labelClass}> Exp. Year</label>
-                  </div>
-                </div>
-                <div className="relative">
-                  <input
-                    name = "cvv"
-                    inputMode="numeric"
-                    autoComplete="cc-csc"
-                    placeholder=" "
-                    value={cardData.cvv}
-                    onChange={handleChange}
-                    className={ inputClass}
-                  />
-                  <label className = {labelClass}> CVV</label>
+                    </Select>
+                  </Field>
+                  <Field id="cvv" label="Security code" error={err('cvv')}>
+                    <input
+                      id="cvv"
+                      name="cvv"
+                      inputMode="numeric"
+                      autoComplete="cc-csc"
+                      placeholder="123"
+                      value={cardData.cvv}
+                      onChange={handleChange}
+                      disabled={isProcessing || cardLocked}
+                      aria-invalid={!!err('cvv')}
+                      aria-describedby={describedBy('cvv')}
+                      className={`${inputClass(err('cvv'))} tabular-nums`}
+                    />
+                  </Field>
                 </div>
               </>
             )}
 
-            <div className="relative">
+            <Field id="zip" label="Billing ZIP code" error={err('zip')}>
               <input
-                name = "zip"
+                id="zip"
+                name="zip"
                 inputMode="numeric"
                 autoComplete="postal-code"
-                placeholder=" "
                 value={cardData.zip}
                 onChange={handleChange}
-                className={ inputClass}
+                disabled={isProcessing || cardLocked}
+                aria-invalid={!!err('zip')}
+                aria-describedby={describedBy('zip')}
+                className={`${inputClass(err('zip'))} tabular-nums`}
               />
-              <label className = {labelClass}>Billing ZIP code</label>
-            </div>
-            <div className="relative">
-              <input
-                name = "email"
-                inputMode="email"
-                placeholder=" "
-                value={cardData.email}
-                onChange={handleChange}
-                className={ inputClass}
-              />
-              <label className = {labelClass}>Email Address</label>
-            </div>
+            </Field>
+            {emailField}
           </form>
         )}
 
         {paymentType === 'CASH' && (
-          <form onSubmit={handleCashPayment} className="space-y-3">
-            <div className="relative">
-              <input
-                name = "amount"
-                inputMode="numeric"
-                value={`$${cashAmount}`}
-                onChange={handleChange}
-                className={ inputClass}
-              />
-              <label className = {labelClass}>Cash Amount </label>
-            </div>
-            <div className="relative">
-              <input
-                name = "email"
-                inputMode="email"
-                value={cardData.email}
-                onChange={handleChange}
-                className={ inputClass}
-              />
-              <label className = {labelClass}>Email Address</label>
-            </div>
+          <form onSubmit={handleCashPayment} className="space-y-4" noValidate>
+            <Field
+              id="cashReceived"
+              label="Cash received (optional)"
+              error={err('cashReceived')}
+              hint={changeDue !== null && !Number.isNaN(changeDue) && changeDue >= 0
+                ? `Change due: ${money(changeDue)}`
+                : 'Enter what the customer handed you to work out the change.'}
+            >
+              <div className="relative">
+                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-base text-slate-600" aria-hidden>$</span>
+                <input
+                  id="cashReceived"
+                  name="cashReceived"
+                  type="text"
+                  inputMode="decimal"
+                  placeholder={cashDue.toFixed(2)}
+                  value={cashReceived}
+                  onChange={(e) => {
+                    setCashReceived(e.target.value.replace(/[^\d.]/g, '').replace(/(\..*)\./g, '$1'));
+                    clearError('cashReceived');
+                  }}
+                  disabled={isProcessing}
+                  aria-invalid={!!err('cashReceived')}
+                  aria-describedby={describedBy('cashReceived')}
+                  className={`${inputClass(err('cashReceived'))} pl-7 tabular-nums`}
+                />
+              </div>
+            </Field>
+            {emailField}
           </form>
         )}
 
         {paymentType === 'CHECK' && (
-          <form onSubmit={handleCheckPayment} className="space-y-3">
-            <div className="relative">
+          <form onSubmit={handleCheckPayment} className="space-y-4" noValidate>
+            <Field id="checkNumber" label="Check number" error={err('checkNumber')}>
               <input
-                name = "checkNumber"
+                id="checkNumber"
+                name="checkNumber"
+                inputMode="text"
+                autoCapitalize="characters"
+                autoComplete="off"
                 value={checkNumber}
-                onChange={(e)=> setCheckNumber( e.target.value.toUpperCase().replace( /[^a-zA-Z0-9]/g, "") ) }
-                className={ inputClass}
+                onChange={(e) => {
+                  setCheckNumber(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''));
+                  clearError('checkNumber');
+                }}
+                disabled={isProcessing}
+                aria-invalid={!!err('checkNumber')}
+                aria-describedby={describedBy('checkNumber')}
+                className={`${inputClass(err('checkNumber'))} tabular-nums`}
               />
-              <label className = {labelClass}>Check Number</label>
-            </div>
-
-            <div className="relative">
-              <input
-                name = "email"
-                inputMode="email"
-                value={cardData.email}
-                onChange={handleChange}
-                className={ inputClass}
-              />
-              <label className = {labelClass}>Email Address</label>
-            </div>
+            </Field>
+            {emailField}
           </form>
         )}
       </div>
 
-      {/* STICKY SUBMIT */}
-      <div className="sticky bottom-0 bg-white p-4 border-t">
-        <button
-          type="button"
-          onClick={
-            paymentType === 'CARD'
-              ? handleCardPayment
-              : paymentType === 'CASH'
-              ? handleCashPayment
-              : handleCheckPayment
-          }
-          disabled={isProcessing || cardBlocked}
-          className={`flex w-full items-center justify-center gap-2 py-4 rounded-xl text-lg font-semibold text-white transition
-            ${isProcessing || cardBlocked
-              ? 'bg-gray-400 pointer-events-none'
-              : 'bg-green-700 active:scale-95'}
-          `}
+      {/* STICKY SUBMIT: the amount is always on the button */}
+      <div className="sticky bottom-0 border-t border-slate-200 bg-white p-4 pb-safe">
+        <Button
+          variant="success"
+          size="lg"
+          block
+          className="!min-h-14 text-lg"
+          loading={isProcessing}
+          disabled={cardBlocked}
+          onClick={() => submit()}
         >
-          {isProcessing && <Loader2 className="h-5 w-5 animate-spin" />}
           {payLabel}
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -841,28 +963,28 @@ function ReceiptStatus({ state }: { state: ReceiptState }) {
   if (state === 'none') return null;
   if (state === 'creating') {
     return (
-      <div className="mt-2 flex items-center gap-2 text-sm text-gray-600">
-        <Loader2 className="h-4 w-4 animate-spin" /> Creating sales receipt in QuickBooks…
+      <div className="mt-2 flex items-center gap-2 text-sm text-slate-700">
+        <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Creating sales receipt in QuickBooks…
       </div>
     );
   }
   if (state === 'created') {
     return (
-      <div className="mt-2 flex items-center gap-2 text-sm text-green-700">
-        <Check className="h-4 w-4" /> Sales receipt created in QuickBooks
+      <div className="mt-2 flex items-center gap-2 text-sm text-green-800">
+        <Check className="h-4 w-4" aria-hidden /> Sales receipt created in QuickBooks
       </div>
     );
   }
   if (state === 'failed') {
     return (
-      <div className="mt-2 max-w-xs text-sm text-red-700">
-        <span className="font-medium">The sales receipt couldn't be created.</span> The payment is saved. Open the sync panel to retry.
+      <div className="mt-2 max-w-xs text-sm text-red-800">
+        <span className="font-semibold">The sales receipt couldn&apos;t be created.</span> The payment is saved. Open the sync panel to retry.
       </div>
     );
   }
   return (
-    <div className="mt-2 max-w-xs text-sm text-amber-700">
-      Sales receipt saved on this phone — it's sent to QuickBooks automatically.
+    <div className="mt-2 max-w-xs text-sm text-amber-800">
+      Sales receipt saved on this phone — it&apos;s sent to QuickBooks automatically.
     </div>
   );
 }
@@ -878,16 +1000,16 @@ function StepList({ steps, merchant }: { steps: Partial<Record<StepId, StepStatu
           <li key={id} className="flex items-center gap-2.5 text-sm">
             <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
               status === 'success' ? 'bg-green-100 text-green-700'
-                : status === 'loading' ? 'bg-blue-100 text-blue-600'
+                : status === 'loading' ? 'bg-slate-200 text-slate-800'
                 : status === 'error' ? 'bg-red-100 text-red-600'
-                : 'bg-gray-100 text-gray-400'
+                : 'bg-slate-100 text-slate-500'
             }`}>
-              {status === 'success' ? <Check className="h-4 w-4" />
-                : status === 'loading' ? <Loader2 className="h-4 w-4 animate-spin" />
-                : status === 'error' ? <AlertCircle className="h-4 w-4" />
-                : <Icon className="h-3.5 w-3.5" />}
+              {status === 'success' ? <Check className="h-4 w-4" aria-hidden />
+                : status === 'loading' ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                : status === 'error' ? <AlertCircle className="h-4 w-4" aria-hidden />
+                : <Icon className="h-3.5 w-3.5" aria-hidden />}
             </span>
-            <span className={status === 'pending' ? 'text-gray-400' : status === 'error' ? 'text-red-700' : 'text-gray-800'}>
+            <span className={status === 'pending' ? 'text-slate-500' : status === 'error' ? 'text-red-800' : 'text-slate-900'}>
               {label}
             </span>
           </li>
@@ -898,7 +1020,7 @@ function StepList({ steps, merchant }: { steps: Partial<Record<StepId, StepStatu
 }
 
 function MerchantStatus({ phase, merchant, notice, expiresAt, onRetry }) {
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!expiresAt) return;
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -907,26 +1029,26 @@ function MerchantStatus({ phase, merchant, notice, expiresAt, onRetry }) {
 
   if (phase === 'connecting' || phase === 'idle') {
     return (
-      <div className="flex items-center gap-2 rounded-lg bg-slate-50 p-3 text-sm text-slate-600">
-        <Loader2 className="h-4 w-4 animate-spin" /> Connecting to PayTrace…
+      <div className="flex items-center gap-2 rounded-xl bg-slate-100 p-3 text-sm text-slate-700">
+        <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Connecting to PayTrace…
       </div>
     );
   }
   if (phase === 'checking-qb') {
     return (
-      <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+      <div className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
         {notice && <p>{notice}</p>}
-        <p className="mt-1 flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Checking QuickBooks connection…</p>
+        <p className="mt-1 flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Checking QuickBooks connection…</p>
       </div>
     );
   }
   if (phase === 'unavailable') {
     return (
-      <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+      <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
         {notice}
-        <button type="button" onClick={onRetry} className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-800 py-2 text-xs font-semibold text-white">
-          <RefreshCw className="h-3.5 w-3.5" /> Try again
-        </button>
+        <Button block className="mt-2" onClick={onRetry}>
+          <RefreshCw className="h-4 w-4" aria-hidden /> Try again
+        </Button>
       </div>
     );
   }
@@ -934,12 +1056,12 @@ function MerchantStatus({ phase, merchant, notice, expiresAt, onRetry }) {
   const secondsLeft = expiresAt ? Math.max(0, Math.ceil((expiresAt - now) / 1000)) : null;
   return (
     <div className="space-y-2">
-      {notice && <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{notice}</div>}
-      <div className="flex items-center justify-between text-xs text-gray-500">
-        <span className="flex items-center gap-1.5"><LockKeyhole className="h-3.5 w-3.5" /> Processed by <b>{merchant}</b></span>
+      {notice && <div className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">{notice}</div>}
+      <div className="flex items-center justify-between text-sm text-slate-600">
+        <span className="flex items-center gap-1.5"><LockKeyhole className="h-4 w-4" aria-hidden /> Secure payment · <b>{merchant}</b></span>
         {merchant === 'PayTrace' && secondsLeft !== null && phase === 'ready' && (
-          <span className={secondsLeft <= 60 ? 'text-amber-700' : ''}>
-            Secure form: {String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:{String(secondsLeft % 60).padStart(2, '0')}
+          <span className={secondsLeft <= 60 ? 'font-semibold text-amber-800' : ''} aria-label={`Secure form expires in ${Math.floor(secondsLeft / 60)} minutes ${secondsLeft % 60} seconds`}>
+            Form expires in {String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:{String(secondsLeft % 60).padStart(2, '0')}
           </span>
         )}
       </div>

@@ -1,6 +1,7 @@
 // layouts/FormLayout.tsx
 'use client';
 import { useEffect } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { useReport } from '../contexts/ReportContext'
 import { useNumberPad } from '../contexts/NumberPadContext';
 
@@ -13,8 +14,9 @@ import { useNumberPad } from '../contexts/NumberPadContext';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- form fields are declared inline by each form
 type Field = Record<string, any>;
 
-const COLS = { 1: 'grid-cols-1', 2: 'grid-cols-2', 3: 'grid-cols-3' };
-const SPAN = { 1: 'col-span-1', 2: 'col-span-2', 3: 'col-span-3' };
+const COLS: Record<number, string> = { 1: 'grid-cols-1', 2: 'grid-cols-2', 3: 'grid-cols-3' };
+const SPAN: Record<number, string> = { 1: 'col-span-1', 2: 'col-span-2', 3: 'col-span-3' };
+type Option = { value: string; label: string };
 
 export default function Form({ fields, title, hasTitle = false, totalRows = 2 }: { fields: Field[]; title?: string; hasTitle?: boolean; totalRows?: number }) {
   const { targetName, setTarget, fieldValue } = useNumberPad();
@@ -99,7 +101,7 @@ export default function Form({ fields, title, hasTitle = false, totalRows = 2 }:
             inputMode: field.noKeyboard ? ('none' as const) : undefined,
             onFocus: () => onFocusField(field),
             onClick: () => onFocusField(field),
-            onChange: (e) => updateField(field.name, e.target.value),
+            onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => updateField(field.name, e.target.value),
           };
 
           const label = (
@@ -118,15 +120,28 @@ export default function Form({ fields, title, hasTitle = false, totalRows = 2 }:
           }
 
           if (field.type === 'select') {
+            // Phones ignore top padding on <select> and centre the value, so a floating
+            // label overlaps it. Label sits above the dropdown instead.
             return (
-              <div key={field.name} className={`${span} relative`}>
-                <select {...sharedProps} className={`${inputBase} min-h-16`}>
-                  <option value="">Select</option>
-                  {field.options?.map((opt) => (
-                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                  ))}
-                </select>
-                {label}
+              <div key={field.name} className={`${span} flex flex-col gap-1`}>
+                <label htmlFor={field.name} className="text-sm font-medium text-slate-600">
+                  {field.label}
+                </label>
+                <div className="relative">
+                  <select
+                    id={field.name}
+                    name={field.name}
+                    value={formData?.[field.name] ?? ''}
+                    onChange={(e) => updateField(field.name, e.target.value)}
+                    className="min-h-12 w-full appearance-none rounded-xl border border-slate-300 bg-white py-2 pl-3 pr-10 text-lg text-slate-900 focus:border-slate-800 focus:ring-2 focus:ring-slate-800"
+                  >
+                    <option value="">Select</option>
+                    {field.options?.map((opt: Option) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-500" aria-hidden />
+                </div>
               </div>
             );
           }

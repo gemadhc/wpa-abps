@@ -5,7 +5,7 @@ import { Dialog } from '@headlessui/react';
 import { X, RotateCcw, Ban, DollarSign } from 'lucide-react';
 
 import LineItems from './LineItems';
-import PaymentApp from './PaymentApp';
+import PaymentApp, { PaymentLock } from './PaymentApp';
 import { Button, ConfirmDialog, IconButton } from './ui';
 import { updateInvoiceStatus } from "../lib/invoice_db";
 import { syncInvoices } from "../lib/sync";
@@ -35,6 +35,16 @@ export default function Invoice({
   const [openPaymentDialog, setOpenPaymentDialog] = useState(false);
   const [confirmVoid, setConfirmVoid] = useState(false);
   const [mycustomer, setMyCustomer] = useState(null);
+  const [paymentLock, setPaymentLock] = useState<PaymentLock>(null);
+  const [confirmClosePayment, setConfirmClosePayment] = useState(false);
+
+  const closePayment = () => { setOpenPaymentDialog(false); setPaymentLock(null); };
+  // X button, tapping outside, Escape: never mid-charge; ask first if a charge is unconfirmed
+  const requestClosePayment = () => {
+    if (paymentLock === 'processing') return;
+    if (paymentLock === 'unconfirmed') return setConfirmClosePayment(true);
+    closePayment();
+  };
 
   const isVoided = ["VOID", "VOIDED"].includes(String(invoice?.status || '').toUpperCase());
   const isPaid = String(invoice?.status || '').toUpperCase() === 'PAID';
@@ -167,7 +177,7 @@ export default function Invoice({
       {/* PAYMENT DIALOG */}
       <Dialog
         open={openPaymentDialog}
-        onClose={() => setOpenPaymentDialog(false)}
+        onClose={requestClosePayment}
         className="relative z-50"
       >
         <div className="fixed inset-0 bg-black/30" aria-hidden />
@@ -175,10 +185,12 @@ export default function Invoice({
         <div className="fixed inset-0 flex items-center justify-center sm:p-4 text-black">
           <Dialog.Panel className="flex h-[100dvh] w-full flex-col overflow-y-auto bg-white sm:h-auto sm:max-h-[90dvh] sm:max-w-md sm:rounded-2xl">
             <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-4 pt-safe">
-              <Dialog.Title className="py-3 text-lg font-semibold">
-                Take payment · {money(total)}
-              </Dialog.Title>
-              <IconButton label="Close payment" onClick={() => setOpenPaymentDialog(false)}>
+              <Dialog.Title className="py-3 text-lg font-semibold">Take payment</Dialog.Title>
+              <IconButton
+                label={paymentLock === 'processing' ? "Can't close while the card is being charged" : 'Close payment'}
+                onClick={requestClosePayment}
+                disabled={paymentLock === 'processing'}
+              >
                 <X className="h-6 w-6" />
               </IconButton>
             </div>
@@ -192,11 +204,27 @@ export default function Invoice({
               invoice={invoice}
               customer={mycustomer}
               reload={() => reload()}
-              closeMe={() => setOpenPaymentDialog(false)}
+              closeMe={closePayment}
+              onLockChange={setPaymentLock}
             />
           </Dialog.Panel>
         </div>
       </Dialog>
+
+      {/* closing with a card charge that isn't confirmed would forget it */}
+      <ConfirmDialog
+        open={confirmClosePayment}
+        title="Close with an unconfirmed charge?"
+        tone="danger"
+        confirmLabel="Close anyway"
+        cancelLabel="Stay and finish the payment"
+        onConfirm={() => { setConfirmClosePayment(false); closePayment(); }}
+        onCancel={() => setConfirmClosePayment(false)}
+      >
+        The card may already have been charged for invoice #{invoice.id}. Stay and tap
+        <strong> “Check payment”</strong> (or follow the instructions on screen) so the card isn&apos;t
+        charged twice. If you close, call the office before taking payment again.
+      </ConfirmDialog>
     </div>
   );
 }
