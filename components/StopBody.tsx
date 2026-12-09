@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { CheckCircle2, ChevronLeft, AlertTriangle } from 'lucide-react';
 
 import Details from './Details';
@@ -17,6 +17,7 @@ import { requestAssembly } from "../actions/assembly";
 import { syncStops } from "../lib/sync";
 import { updateStop } from "../lib/stop_db";
 import { reportError } from "../lib/api";
+import { hasUploadsPending } from "../lib/outbox";
 import { toast } from "../lib/toast";
 import { titleCase } from "../lib/format";
 
@@ -58,6 +59,13 @@ export default function StopBody({ item, stopID, navigateToReport, onBack }) {
   const [celebrate, setCelebrate] = useState(false);
 
   // ---------------- LOADERS ----------------
+  // While this stop's changes (report, invoice, line items...) are still
+  // uploading, the server has the old values: keep what this phone has and
+  // refresh once the upload finishes (see SYNC below). Asking earlier made a
+  // saved report / invoice change show as not done until it was saved again.
+  const uploadsPending = () =>
+    hasUploadsPending(item.stopID, [`invoices:${item.invoiceID}`, `lineItems:${item.invoiceID}`]).catch(() => false);
+
   const loadBilling = async () => {
     const cached = await getBilling(item.invoiceID);
     setMyBilling(cached);
@@ -79,8 +87,8 @@ export default function StopBody({ item, stopID, navigateToReport, onBack }) {
     const cached = await getInvoice(item.invoiceID);
     setMyInvoice(cached);
 
-    // refresh from the server unless a local status change is still waiting to upload
-    if (!navigator.onLine || cached?.synced === false) return cached;
+    // refresh from the server unless a local change is still waiting to upload
+    if (!navigator.onLine || cached?.synced === false || (await uploadsPending())) return cached;
 
     try {
       const data = await requestInvoice(item.invoiceID);
@@ -101,7 +109,7 @@ export default function StopBody({ item, stopID, navigateToReport, onBack }) {
 
     const cached = await getServices(item.stopID);
     setServices(await withPending(cached?.list));
-    if (!navigator.onLine) return cached?.list;
+    if (!navigator.onLine || (await uploadsPending())) return cached?.list;
     try {
       const data = await requestServices(item.stopID);
       const stored = await createService(data, item.stopID);
@@ -118,7 +126,7 @@ export default function StopBody({ item, stopID, navigateToReport, onBack }) {
     try {
       const cached = await getLineItems(item.invoiceID);
       setMyLines(cached?.list || []);
-      if (!navigator.onLine) return cached?.list;
+      if (!navigator.onLine || (await uploadsPending())) return cached?.list;
       const data = await requestItems(item.invoiceID);
       const stored = await addLineItems(data, item.invoiceID); // keeps unsynced local changes
       setMyLines(stored?.list ?? data);
@@ -163,6 +171,23 @@ export default function StopBody({ item, stopID, navigateToReport, onBack }) {
   useEffect(() => {
     Promise.allSettled([loadBilling(), loadInvoice(), loadServices(), loadItems()])
       .finally(() => setRefreshing(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---------------- SYNC ----------------
+  // When an upload run ends with nothing left for this stop, show the server's
+  // copy (it now has the saved reports / invoice changes).
+  const syncWasRunning = useRef(false);
+  useEffect(() => {
+    const onState = async (e: Event) => {
+      const running = !!(e as CustomEvent).detail?.running;
+      const finished = syncWasRunning.current && !running;
+      syncWasRunning.current = running;
+      if (!finished || (await uploadsPending())) return;
+      Promise.allSettled([loadInvoice(), loadServices(), loadItems()]);
+    };
+    window.addEventListener('sync:state', onState);
+    return () => window.removeEventListener('sync:state', onState);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

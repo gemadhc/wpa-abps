@@ -1,7 +1,7 @@
 'use client';
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { getAccessToken, getStoredUser, storeTokens, storeUser, migrateLegacySession } from '../lib/auth';
+import { getAccessToken, getStoredUser, storeTokens, storeUser, migrateLegacySession, SESSION_ENDED_EVENT, verifySession } from '../lib/auth';
 import { logout } from '../actions/session';
 
 // -------------------------------------------------------
@@ -12,6 +12,8 @@ import { logout } from '../actions/session';
 //   not signed in            -> /login
 //   still on a temp password -> /reset
 //   signed in                -> away from /login and /reset
+//   session ended            -> /login (the server refused the sign-in and it
+//                               couldn't be renewed: lib/auth.tsx endSession)
 // Sign in / out only through signIn() and signOut() so storage and state
 // never disagree.
 // -------------------------------------------------------
@@ -31,6 +33,23 @@ export const SessionProvider = ({ children }) => {
     const storedUser = getStoredUser();
     if (getAccessToken() && storedUser) setUser(storedUser);
     setLoading(false);
+    // opened with an old sign-in: renew it, or end it if the server refuses it
+    verifySession().catch(() => {});
+  }, []);
+
+  // The session is no longer valid: forget the user, the redirect below goes to /login
+  useEffect(() => {
+    const onEnded = () => setUser(null);
+    // signed out (or the session ended) in another tab of the app
+    const onStorage = (e) => {
+      if (e.key === null || (e.key === 'jwtToken' && !e.newValue)) setUser(null);
+    };
+    window.addEventListener(SESSION_ENDED_EVENT, onEnded);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(SESSION_ENDED_EVENT, onEnded);
+      window.removeEventListener('storage', onStorage);
+    };
   }, []);
 
   // Redirect logic

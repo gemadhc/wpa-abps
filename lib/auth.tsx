@@ -9,8 +9,11 @@
 //   - on a 401, renews once and retries
 //   - one refresh at a time, across tabs too (Web Locks); a tab that waited
 //     re-reads the token another tab just stored instead of refreshing again
-// If renewing isn't possible (no refresh token, revoked, expired) the request
-// just fails as before and the app asks the tester to sign in.
+// If renewing isn't possible (no refresh token, revoked, expired) the server's
+// 401 ends the session: endSession() clears the sign-in and the session
+// provider (helpers/session.js) sends the tester to /login.
+// Only a definite answer from the server ends it: offline, timeouts and
+// server errors never sign anyone out (testers keep working offline).
 // -------------------------------------------------------
 
 const OFFICE = process.env.OFFICE
@@ -66,6 +69,45 @@ export function clearTokens() {
   for (const key of ['jwtToken', 'refreshToken', 'user', 'session']) ls()?.removeItem(key)
 }
 
+// ---------------- session ended ----------------
+
+export const SESSION_ENDED_EVENT = 'session:ended'
+const NOTICE_KEY = 'loginNotice'
+const DEFAULT_ENDED_MESSAGE = 'Your session has expired. Please sign in again.'
+
+/**
+ * The server no longer accepts this phone's sign-in: forget it and tell the
+ * app (SESSION_ENDED_EVENT), which goes to the login page. Queued changes and
+ * report drafts stay on the phone and upload after signing in again.
+ */
+export function endSession(message?: string) {
+  if (typeof window === 'undefined') return
+  if (!getAccessToken() && !getRefreshToken() && !ls()?.getItem('user')) return // already signed out
+  clearTokens()
+  try { sessionStorage.setItem(NOTICE_KEY, message || DEFAULT_ENDED_MESSAGE) } catch { /* no storage */ }
+  window.dispatchEvent(new CustomEvent(SESSION_ENDED_EVENT, { detail: { message: message || DEFAULT_ENDED_MESSAGE } }))
+}
+
+/** The reason the last session ended (shown once on the login page). */
+export function takeLoginNotice(): string | null {
+  try {
+    const notice = sessionStorage.getItem(NOTICE_KEY)
+    sessionStorage.removeItem(NOTICE_KEY)
+    return notice
+  } catch {
+    return null
+  }
+}
+
+/** Message for a 401 answer: an inactive account says so, anything else is "expired". */
+async function endedMessage(res: Response) {
+  try {
+    const data = await res.clone().json()
+    if (data?.code === 'ACCOUNT_INACTIVE' && data?.message) return String(data.message)
+  } catch { /* not JSON */ }
+  return DEFAULT_ENDED_MESSAGE
+}
+
 /** When the access token expires (ms), from its payload; null if unknown. */
 export function tokenExpiresAt(token: string | null) {
   if (!token) return null
@@ -96,7 +138,9 @@ async function callRefresh(): Promise<string | null> {
       signal: controller.signal,
     })
     if (res.status === 401) {
-      ls()?.removeItem('refreshToken') // revoked / expired: a real sign-in is needed
+      // revoked / expired / account deactivated: a real sign-in is needed
+      ls()?.removeItem('refreshToken')
+      endSession(await endedMessage(res))
       return null
     }
     if (!res.ok) return null // server trouble: keep the refresh token, try later
@@ -147,6 +191,7 @@ export async function authFetch(url: string, options: RequestInit = {}) {
       ...options,
       headers: {
         'Content-Type': 'application/json',
+        'X-Client': 'field-app', // the API logs changes as "<name> (field app)"
         ...((options.headers as Record<string, string>) || {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
@@ -158,5 +203,28 @@ export async function authFetch(url: string, options: RequestInit = {}) {
     const renewed = await refreshAccessToken(token)
     if (renewed && renewed !== token) res = await send(renewed)
   }
+  // still refused and nothing left to renew with: the session is over
+  if (res.status === 401 && token && !getRefreshToken()) endSession(await endedMessage(res))
   return res
+}
+
+/**
+ * Called when the app is opened / comes back to the foreground: renews the
+ * login if needed, and when the token has expired with no way to renew it,
+ * asks the server (any 401 ends the session; no answer changes nothing).
+ */
+export async function verifySession() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+  const token = getAccessToken()
+  if (!token) return
+  await getFreshToken()
+  const current = getAccessToken()
+  const exp = tokenExpiresAt(current)
+  if (current && !getRefreshToken() && exp !== null && exp <= Date.now()) {
+    try {
+      await authFetch(`${OFFICE}/employee/isActivated`, { method: 'GET' })
+    } catch {
+      // no connection: keep working offline, check again later
+    }
+  }
 }

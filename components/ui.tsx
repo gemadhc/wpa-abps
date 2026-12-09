@@ -137,3 +137,23 @@ export function UpdatingHint({ show, label = 'Updating…' }: { show: boolean; l
     </span>
   )
 }
+
+/** Full-screen placeholder while a test report opens (header bar + cards). */
+export function ReportLoading({ onBack }: { onBack?: () => void }) {
+  return (
+    <div className="min-h-[100dvh] bg-slate-100 text-slate-900" aria-busy="true">
+      <div className="bg-slate-800 pt-safe text-white">
+        <div className="flex min-h-12 items-center justify-between px-3">
+          {onBack ? (
+            <button type="button" onClick={onBack} className="min-h-12 font-semibold">&lsaquo; Back</button>
+          ) : <span />}
+          <span className="flex items-center gap-2 text-sm text-slate-200" role="status">
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-400 border-t-white" aria-hidden />
+            Opening report...
+          </span>
+        </div>
+      </div>
+      <SkeletonCards count={4} className="p-4" />
+    </div>
+  )
+}

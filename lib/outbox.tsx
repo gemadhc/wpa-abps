@@ -117,6 +117,22 @@ export async function getOutboxSummary() {
   }
 }
 
+/**
+ * Changes for this stop (or these cached records) still waiting to upload or
+ * being uploaded. While any are, the server's copy is out of date: asking it
+ * for the stop's assemblies / invoice would bring back the old values.
+ * Parked (failed) changes don't count - they are shown in the sync panel.
+ */
+export async function hasUploadsPending(stopID: unknown, recordKeys: string[] = []) {
+  const ops = await getAllOps()
+  return ops.some(
+    (o) =>
+      o.status !== 'failed' &&
+      ((stopID != null && o.stopID != null && String(o.stopID) === String(stopID)) ||
+        (o.recordKey != null && recordKeys.includes(o.recordKey)))
+  )
+}
+
 /** Ops still queued for a cached record (e.g. "lineItems:4521"). */
 export async function hasQueuedOpsFor(recordKey: string) {
   const ops = await getAllOps()

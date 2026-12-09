@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react'
 import { ChevronLeft } from 'lucide-react'
 import Results from "@/components/Results"
-import { Button, SkeletonCards } from "@/components/ui"
+import { Button, ReportLoading } from "@/components/ui"
 import { useView } from "@/contexts/ViewContext"
 
 import { requestAssembly } from "@/actions/assembly";
@@ -68,6 +68,9 @@ export default function ClientComponent({ reportID, deviceID, stopID }: Props) {
     );
   }
 
+  // loading: the same placeholder the report shows while it opens its draft
+  if (!unavailable && reportID && deviceID) return <ReportLoading onBack={goBack} />
+
   return (
     <div className="min-h-[100dvh] bg-slate-100 text-slate-900">
       <div className="bg-slate-800 pt-safe text-white">
@@ -75,7 +78,7 @@ export default function ClientComponent({ reportID, deviceID, stopID }: Props) {
           <ChevronLeft className="h-6 w-6" aria-hidden /> Back
         </button>
       </div>
-      {unavailable || !reportID || !deviceID ? (
+      {(
         <div className="flex flex-col items-center gap-4 px-6 pt-16 text-center">
           <h2 className="text-lg font-semibold">This report isn&apos;t saved on this phone</h2>
           <p className="text-sm text-slate-700">
@@ -84,8 +87,6 @@ export default function ClientComponent({ reportID, deviceID, stopID }: Props) {
           </p>
           <Button size="lg" onClick={goBack}>Back</Button>
         </div>
-      ) : (
-        <SkeletonCards count={3} className="p-4" />
       )}
     </div>
   );

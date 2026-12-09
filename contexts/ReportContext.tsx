@@ -1,6 +1,7 @@
 'use client';
 import { createContext, useContext, useState, useEffect, useRef, useCallback } from "react";
 import { getReportDraft, saveReportDraft, clearReportDraft } from "@/lib/reportDrafts";
+import { ReportLoading } from "@/components/ui";
 
 // -------------------------------------------------------
 // The test report being edited (report + device fields merged).
@@ -141,7 +142,8 @@ export function ReportProvider({ initialReport, initialDevice, children }: { ini
 
   return (
     <ReportContext.Provider value={{ formData, updateField, loadReport, reportID, restoredAt, discardDraft, clearDraft, hasUnsaved: edited || restoredAt != null }}>
-      {ready ? children : null}
+      {/* same placeholder as while the report loads: no blank flash before the form */}
+      {ready ? children : <ReportLoading />}
     </ReportContext.Provider>
   );
 }

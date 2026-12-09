@@ -252,7 +252,7 @@ const handlers: Record<string, (op: OutboxOp) => Promise<void>> = {
   async STOP_COMPLETE(op) {
     await syncRequest(`${FIELD_API}/stop/complete`, {
       method: 'PUT',
-      body: { stopID: op.payload.stopID },
+      body: { stopID: op.payload.stopID, completedOn: op.payload.completedOn },
       idempotencyKey: op.opId,
     })
   },

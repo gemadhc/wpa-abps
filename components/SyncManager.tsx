@@ -4,7 +4,7 @@ import { createContext, useContext, useEffect, useState, useCallback } from 'rea
 import { CloudUpload, AlertTriangle, LogIn, RefreshCw, X, CloudCheck } from 'lucide-react';
 import { runSync, getSyncState, retryChange, discardChange, SyncState } from '@/lib/sync';
 import { getAllOps, OutboxOp } from '@/lib/outbox';
-import { clearTokens, getFreshToken } from '@/lib/auth';
+import { clearTokens, verifySession } from '@/lib/auth';
 import { Button, IconButton } from './ui';
 
 // -------------------------------------------------------
@@ -70,7 +70,8 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       debounce = setTimeout(() => runSync(), 400);
     };
     // keep the login fresh while the app is open (renews shortly before it expires)
-    const keepLoginFresh = () => { if (navigator.onLine) getFreshToken().catch(() => {}); };
+    // renew the login, or end it when the server no longer accepts it
+    const keepLoginFresh = () => { if (navigator.onLine) verifySession().catch(() => {}); };
     const onVisible = () => {
       if (document.visibilityState === 'visible') { keepLoginFresh(); runSync(); }
     };

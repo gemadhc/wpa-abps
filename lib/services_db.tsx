@@ -47,7 +47,7 @@ export async function updateService(updates){
 }
 
 /**
- * Show an edited serial number / location in the stop's assembly list.
+ * Show an edited serial number / location / test result in the stop's assembly list.
  * Display only: the assembly and report saves carry the real data, so this
  * no longer marks the services as unsynced (the old sync then re-sent every
  * service on the stop as "not ready").
@@ -62,13 +62,16 @@ export async function updateServiceAssembly(updates) {
 
 	let found = false;
 	const updatedList = myitem.list.map(item => {
-		if (item.testReportID === updates.reportID) {
+		if (Number(item.testReportID) === Number(updates.reportID)) {
 			found = true;
 			return {
 				...item,
 				state: "Edited",
 				location: updates.location,
 				serial_number: updates.serial_number,
+				// the list shows Passed / Failed from these
+				initialTest_pass: updates.initialTest_pass,
+				initialTest_fail: updates.initialTest_fail,
 			};
 		}
 		return item;

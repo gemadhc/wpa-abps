@@ -1,5 +1,6 @@
 import { getDB, clearSyncedRecords } from "./db.tsx"
 import { enqueueInTx, notifyOutboxChanged } from "./outbox"
+import { businessDate } from "./dates"
 
 export interface StopOffline {
     stopID: number
@@ -77,7 +78,8 @@ export async function updateStop(mystop){
     key: `stopComplete:${mystop.stopID}`,
     recordKey: `stoplist:${mystop.stopID}`,
     stopID: mystop.stopID,
-    payload: { stopID: mystop.stopID },
+    // the day it was completed here, even if it uploads later (invoice due date)
+    payload: { stopID: mystop.stopID, completedOn: businessDate() },
   })
   await tx.done
   notifyOutboxChanged()

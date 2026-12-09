@@ -71,8 +71,9 @@ export type ReceiptPayment =
   | { method: 'CASH' }
   | { method: 'CHECK'; checkNumber: string }
 
-const METHOD_REF = {
-  CARD: { value: process.env.VISA_METHOD_REF, name: 'Visa' },
+// CARD: the API fills in the payment method ID from AWS (/{env}/quickbooks/method_id)
+const METHOD_REF: Record<string, { value?: string; name: string }> = {
+  CARD: { name: 'Visa' },
   CASH: { value: process.env.CASH_METHOD_REF, name: 'Cash' },
   CHECK: { value: process.env.CHECK_METHOD_REF, name: 'Check' },
 }
@@ -102,7 +103,7 @@ export function buildSalesReceipt({ invoice, address, billing, customerId, lineI
       : `Field ${payment.method.toLowerCase()} payment, invoice ${invoice?.id}`,
     BillEmail: receiptEmail ? { Address: receiptEmail } : undefined,
   }
-  if (ref.value) body.PaymentMethodRef = ref
+  if (ref.value || payment.method === 'CARD') body.PaymentMethodRef = ref
   if (payment.method === 'CHECK' && payment.checkNumber) body.PaymentRefNum = String(payment.checkNumber).slice(0, 21)
   return body
 }

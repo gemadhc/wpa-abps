@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { login } from "@/actions/session.js";
 import { useSession } from "../../helpers/session";
 import { Loader2 } from "lucide-react";
+import { takeLoginNotice } from "@/lib/auth";
 
 export default function Home() {
   const [formData, setFormData] = useState({
@@ -14,6 +15,12 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [redirecting, setRedirecting] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  // why the tester is here, e.g. "Your session has expired" (shown once)
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNotice(takeLoginNotice());
+  }, []);
 
   const { signIn } = useSession();
 
@@ -33,6 +40,7 @@ export default function Home() {
 
     setLoading(true);
     setErrorMessage("");
+    setNotice(null);
 
     try {
       const data = await login(formData);
@@ -130,6 +138,12 @@ export default function Home() {
               required
             />
           </div>
+
+          {notice && !errorMessage && (
+            <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-sm text-amber-800">
+              {notice} Changes saved on this phone will upload after you sign in.
+            </p>
+          )}
 
           {errorMessage && (
             <p className="text-red-600 text-sm">

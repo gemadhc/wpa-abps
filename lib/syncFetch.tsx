@@ -1,4 +1,4 @@
-import { getFreshToken, getRefreshToken, refreshAccessToken } from './auth'
+import { getFreshToken, getRefreshToken, refreshAccessToken, endSession } from './auth'
 import { messageFromBody } from './api'
 
 // -------------------------------------------------------
@@ -42,6 +42,10 @@ export async function syncRequest(url: string, options: SyncRequestOptions = {})
       const renewed = await refreshAccessToken(token)
       if (renewed && renewed !== token) return send(url, options, renewed)
     }
+    // 401 with no way to renew: the session is over (403 = not allowed, still signed in)
+    if (err instanceof SyncError && err.kind === 'auth' && err.status === 401 && !getRefreshToken()) {
+      endSession()
+    }
     throw err
   }
 }
@@ -57,6 +61,7 @@ async function send(url: string, { method = 'GET', body, idempotencyKey }: SyncR
       signal: controller.signal,
       headers: {
         'Content-Type': 'application/json',
+        'X-Client': 'field-app', // the API logs changes as "<name> (field app)"
         Authorization: `Bearer ${token}`,
         ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
       },
