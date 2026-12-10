@@ -3,10 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { requestClientKey } from '../actions/paytrace';
 import { quickbooksAvailable } from '../actions/quickbooks';
+import { requestFieldMerchant } from '../actions/merchants';
 import { setupProtect, CLIENT_KEY_LIFETIME_MS } from './paytrace';
 
 // -------------------------------------------------------
 // Picks who processes card payments:
+//   0. the office's choice for the field app (Management > Payment Merchants, "Field"):
+//      QuickBooks -> straight to QuickBooks; PayTrace (or not readable) -> PayTrace first
 //   1. PayTrace (secure fields drawn into #pt_hpf_form)
 //   2. QuickBooks Payments, when PayTrace can't be reached or fails
 //   3. none: both unavailable -> cash / check only
@@ -36,18 +39,29 @@ export function useCardMerchant(enabled: boolean, busy: boolean) {
   const busyRef = useRef(busy)
   busyRef.current = busy
 
+  // reason '' = QuickBooks is the office's choice, not a fallback
   const fallBack = useCallback(async (reason: string) => {
     const id = ++run.current
     setState({ merchant: null, phase: 'checking-qb', notice: reason, expiresAt: null })
     const ok = await quickbooksAvailable()
     if (id !== run.current) return
     setState(ok
-      ? { merchant: 'quickbooks', phase: 'ready', notice: `${reason} Using QuickBooks instead.`, expiresAt: null }
-      : { merchant: null, phase: 'unavailable', notice: `${reason} QuickBooks isn't connected either, so cards can't be taken right now. Take cash or check, or try again.`, expiresAt: null })
+      ? { merchant: 'quickbooks', phase: 'ready', notice: reason ? `${reason} Using QuickBooks instead.` : '', expiresAt: null }
+      : { merchant: null, phase: 'unavailable', notice: reason
+          ? `${reason} QuickBooks isn't connected either, so cards can't be taken right now. Take cash or check, or try again.`
+          : "QuickBooks isn't connected, so cards can't be taken right now. Take cash or check, or try again.", expiresAt: null })
   }, [])
 
   const connect = useCallback(async () => {
     const id = ++run.current
+    setState({ merchant: null, phase: 'connecting', notice: '', expiresAt: null })
+    // the office chose QuickBooks for the field: don't try PayTrace
+    const chosen = await requestFieldMerchant()
+    if (id !== run.current) return
+    if (chosen?.merchant === 'quickbooks') {
+      await fallBack('')
+      return
+    }
     // merchant is set first so the #pt_hpf_form container is on screen for setup
     setState({ merchant: 'paytrace', phase: 'connecting', notice: '', expiresAt: null })
     try {
