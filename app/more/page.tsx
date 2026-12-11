@@ -1,7 +1,8 @@
 'use client'
 import AddressSelection from "../../components/AddressSelection"
 import { useState, useEffect } from 'react'
-import { FileText, LogOut, ExternalLink } from 'lucide-react'
+import { FileText, LogOut, ExternalLink, KeyRound } from 'lucide-react'
+import Link from 'next/link'
 import { requestAddresses, requestGauge } from "../../actions/session.js"
 import { format } from "date-fns"
 import { reportError } from "@/lib/api"
@@ -123,6 +124,10 @@ export default function Home() {
       <section className={card} aria-labelledby="account-title">
         <h2 id="account-title" className="mb-1 text-base font-semibold">Account</h2>
         {user && <p className="mb-3 text-sm text-slate-700">Signed in as {user.name || user.email}</p>}
+        <Link href="/password"
+          className="mb-2 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 font-medium text-slate-800 active:bg-slate-100">
+          <KeyRound className="h-5 w-5" aria-hidden /> Change password
+        </Link>
         <Button variant="secondary" block className="!text-red-700" onClick={() => setConfirmSignOut(true)}>
           <LogOut className="h-5 w-5" aria-hidden /> Sign out
         </Button>

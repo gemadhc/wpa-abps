@@ -42,12 +42,15 @@ export const createCertification = (obj) =>
 export const removeCertification = (id) =>
   apiRequest(`${server}/employee/certification`, { method: "DELETE", body: { id }, fallback: "Failed to remove certification" });
 
-/** Resolves with { success, user, token, refreshToken? } - a fresh login for this phone. */
-export const updatePassword = (newpassword) =>
+/**
+ * Resolves with { success, user, token, refreshToken? } - a fresh login for this phone.
+ * currentPassword: needed when changing a password (not when replacing a temporary one).
+ */
+export const updatePassword = (newpassword, currentPassword) =>
   apiRequest(`${server}/employee/password`, {
     method: "PUT",
     // the server signs out every other device; ask for a new refresh token for this one
-    body: { newpassword, wantRefreshToken: true },
+    body: { newpassword, wantRefreshToken: true, ...(currentPassword ? { current_password: currentPassword } : {}) },
     fallback: "Could not save the new password. Please try again.",
   });
 
