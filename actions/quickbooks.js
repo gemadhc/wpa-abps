@@ -1,13 +1,16 @@
-const server = process.env.SERVER;
+import { authFetch } from '../lib/auth';
+import { apiRequest, messageFromBody } from '../lib/api';
+
 const office = process.env.OFFICE;
 const quickbooks = process.env.QUICKBOOKS;
 const token_server = process.env.TOKEN_SERVER;
 
-const items = () => 
-	fetch(`${quickbooks}/items`, {
-    	method: "GET",
-    	credentials: "include"
- });
+// login token + automatic renewal (lib/auth.tsx)
+const fetchWithJWT = (url, options = {}) => authFetch(url, options);
+
+// Calls to our own API go through fetchWithJWT: the API now requires the
+// login token on /quickbooks and /backflow. (token_server is Intuit's card
+// tokenization endpoint and must NOT receive our token, so it stays plain fetch.)
 
 const token = (card) =>
   fetch(`${token_server}`, {
@@ -18,51 +21,38 @@ const token = (card) =>
     },
   });
 
-const charge = (chargeBodyWithToken) =>
-  fetch(`${quickbooks}/charge/create`, {
+// idempotencyKey: one per payment attempt. The API passes it to Intuit as the
+// Request-Id, so retrying the same attempt can never charge the card twice.
+const charge = (chargeBodyWithToken, idempotencyKey) =>
+  fetchWithJWT(`${quickbooks}/charge/create`, {
     method: "POST",
     body: JSON.stringify(chargeBodyWithToken),
     headers: {
       "Content-Type": "application/json",
-      "request-Id": "4546"
+      ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
     },
   });
 
-const salesReceipt = (salesBody) =>
-  fetch(`${quickbooks}/salesreceipt/create`, {
-    method: "POST",
-    body: JSON.stringify(salesBody),
-    headers: {
-      "Content-Type": "application/json",
-    },
-  });
-  
-const sendReceipt = (id, email) =>
-  fetch(`${quickbooks}/salesreceipt/send`, {
-    method: "POST",
-    body: JSON.stringify({ salesID: id, email }),
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      "request-Id": "1234", // Optional — can be generated dynamically if needed
-    },
-  });
+/** The QuickBooks connection status as the API answers it. Rejects with an ApiError. */
+export const isConnected = () =>
+  apiRequest(`${quickbooks}/check/is_connected`, { fallback: "Couldn't check the QuickBooks connection" });
 
-const flagAsAdded = (docNumber, quickbooksID, invoiceID, type) => {
-  console.log("Flagging as added:", docNumber, quickbooksID, invoiceID, type);
-  return fetch(`${office}/invoices/inQuickbooks`, {
-    method: "POST",
-    body: JSON.stringify({
-      docNum: docNumber,
-      quickbooksID: quickbooksID,
-      invoiceID: invoiceID,
-      type: type
-    }),
-    headers: {
-      "Content-Type": "application/json",
-    },
-  });
-};
+/** true when QuickBooks Payments can take a card right now. Never throws. */
+export async function quickbooksAvailable(timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchWithJWT(`${quickbooks}/check/is_connected`, { method: "GET", signal: controller.signal });
+    if (!res.ok) return false;
+    let data = await res.json();
+    if (typeof data === "string") data = JSON.parse(data); // the API answers with a JSON string
+    return data?.connected === true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export async function createToken(card) {
 	const mycard = {
@@ -78,49 +68,64 @@ export async function createToken(card) {
   return await res.json();
 }
 
-export async function createCharge(chargeBodyWithToken) {
-  const res = await charge(chargeBodyWithToken);
-  if (!res.ok) throw new Error("Failed to create charge");
+/**
+ * Charge a tokenized card. Throws an Error with:
+ *   err.answered = false  -> no response (connection lost / timeout): the
+ *                            charge may have happened; retry with the SAME key
+ *   err.answered = true   -> the server answered with an error: not charged
+ */
+export async function createCharge(chargeBodyWithToken, idempotencyKey) {
+  let res;
+  try {
+    res = await charge(chargeBodyWithToken, idempotencyKey);
+  } catch (err) {
+    const e = new Error("No response from the payment server");
+    e.answered = false;
+    throw e;
+  }
+  if (res.status === 409) {
+    // the first attempt with this key is still running: ask again, same key
+    const e = new Error("The payment is still being processed");
+    e.answered = false;
+    throw e;
+  }
+  if (!res.ok) {
+    const message = messageFromBody(await res.json().catch(() => null)) || "The card was not charged";
+    const e = new Error(message);
+    e.answered = true;
+    e.status = res.status;
+    throw e;
+  }
   const data = await res.json();
   return JSON.parse(data).response;
 }
 
+// the QuickBooks routes answer with a JSON *string* of { response }
+const unwrap = (data) => (typeof data === "string" ? JSON.parse(data) : data)?.response;
+
 export async function createSalesReceipt(salesBody, invoiceID) {
-  console.log("creating sales: ", salesBody, invoiceID)
-  const res = await salesReceipt(salesBody);
-  if (!res.ok) throw new Error("Failed to create sales receipt");
-  const data = await res.json(); 
-  console.log("Sales created: ", data)
-  if(JSON.parse(data).response.SalesReceipt){
-    const myres = JSON.parse(data).response.SalesReceipt
-    const res2 = await flagAsAdded(myres.DocNumber, myres.Id, invoiceID, "SALES RECEIPT")
-    const data2 = await res2.json()
-    return JSON.parse(data).response.SalesReceipt;
-  }else{
-     return JSON.parse(data).response;
-  }
+  const response = unwrap(
+    await apiRequest(`${quickbooks}/salesreceipt/create`, { method: "POST", body: salesBody, fallback: "Failed to create sales receipt" })
+  );
+  const receipt = response?.SalesReceipt;
+  if (!receipt) return response;
+  await apiRequest(`${office}/invoices/inQuickbooks`, {
+    method: "POST",
+    body: { docNum: receipt.DocNumber, quickbooksID: receipt.Id, invoiceID, type: "SALES RECEIPT" },
+    fallback: "The receipt was created but couldn't be linked to the invoice",
+  });
+  return receipt;
 }
 
-export async function emailSalesReceipt(id, email) {
-  const res = await sendReceipt(id, email);
-  if (!res.ok) throw new Error("Failed to send sales receipt email");
-  return await res.json();
-}
+export const emailSalesReceipt = (id, email) =>
+  apiRequest(`${quickbooks}/salesreceipt/send`, {
+    method: "POST",
+    body: { salesID: id, email },
+    fallback: "Failed to send sales receipt email",
+  });
 
-
-export const getQuickbooksItems = async () => {
-	try {
-	    const response = await items();
-	    const data = await response.json();
-	    if (!response.ok) {
-	      throw new Error(data.message || "Failed to update stop");
-	    }
-	    return JSON.parse(data).response.Item
-	} catch (err) {
-	    // Always throw error so createAsyncThunk or calling code can catch it
-	    throw err;
-	} 
-}
+export const getQuickbooksItems = async () =>
+  unwrap(await apiRequest(`${quickbooks}/items`, { fallback: "Couldn't load the QuickBooks items" }))?.Item;
 
 export const processCash = () => {}
 export const processCheck = () =>{}

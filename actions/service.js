@@ -1,53 +1,21 @@
-import { getToken as getAuthToken } from './session.js'; // helper to get JWT
+import { apiRequest } from '../lib/api';
 const server = process.env.SERVER;
 
-/**
- * Generic fetch wrapper to include JWT
- */
-const fetchWithJWT = (url, options = {}) => {
-  const token = getAuthToken();
-  const headers = {
-    'Content-Type': 'application/json',
-    ...(options.headers || {}),
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-  return fetch(url, { ...options, headers });
-};
+// Failures reject with an ApiError (lib/api.ts).
 
-// ---- API calls ---- //
-const readyFetch = (id) =>
-  fetchWithJWT(`${server}/service/ready`, {
+export const setAsReady = (id) =>
+  apiRequest(`${server}/service/ready`, { method: 'PUT', body: { id }, fallback: "Couldn't mark the service as ready" });
+
+export const setAsNotReady = (id, reason) =>
+  apiRequest(`${server}/service/not-ready`, {
     method: 'PUT',
-    body: JSON.stringify({ id }),
+    body: { id, reason },
+    fallback: "Couldn't mark the service as not ready",
   });
 
-const notReadyFetch = (id, reason) =>
-  fetchWithJWT(`${server}/service/not-ready`, {
+export const updateStatus = (id, newstatus) =>
+  apiRequest(`${server}/service/status`, {
     method: 'PUT',
-    body: JSON.stringify({ id, reason }),
+    body: { id, newstatus },
+    fallback: "Couldn't update the service status",
   });
-
-// ---- Exported async functions ---- //
-export const setAsReady = async (id) => {
-  try {
-    const response = await readyFetch(id);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.message || 'Failed to set service as ready');
-    return data;
-  } catch (err) {
-    console.error('setAsReady error:', err);
-    throw err;
-  }
-};
-
-export const setAsNotReady = async (id, reason) => {
-  try {
-    const response = await notReadyFetch(id, reason);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.message || 'Failed to set service as not ready');
-    return data;
-  } catch (err) {
-    console.error('setAsNotReady error:', err);
-    throw err;
-  }
-};

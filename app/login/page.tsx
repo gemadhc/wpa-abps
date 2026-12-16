@@ -1,70 +1,112 @@
 'use client';
 
-import { useState } from "react";
-import { login } from "../../actions/session.js";
+import { useEffect, useState } from "react";
+import { login } from "@/actions/session.js";
 import { useSession } from "../../helpers/session";
-import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
+import { takeLoginNotice } from "@/lib/auth";
 
 export default function Home() {
-  const [formData, setFormData] = useState({ username: '', password: '' });
+  const [formData, setFormData] = useState({
+    username: '',
+    password: ''
+  });
+
   const [loading, setLoading] = useState(false);
+  const [redirecting, setRedirecting] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
-  const { setSession } = useSession();
-  const router = useRouter();
+  // why the tester is here, e.g. "Your session has expired" (shown once)
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNotice(takeLoginNotice());
+  }, []);
+
+  const { signIn } = useSession();
 
   const handleChange = (e) => {
     const { name, value } = e.target;
-    setFormData(prev => ({ ...prev, [name]: value }));
-    setErrorMessage(""); // reset error on typing
+
+    setFormData(prev => ({
+      ...prev,
+      [name]: value
+    }));
+
+    setErrorMessage("");
   };
 
   const handleLogin = async (e) => {
     e.preventDefault();
+
     setLoading(true);
     setErrorMessage("");
+    setNotice(null);
 
     try {
       const data = await login(formData);
-      console.log("API response:", data);
 
-      // If the response is a string, treat it as an error message
-      if (typeof data === "string") {
-        setErrorMessage(data);
+      // Handle error response
+      if (!data?.success || !data.token) {
+        setErrorMessage(data?.message || "Sign in failed. Please try again.");
         return;
       }
+      // Immediately blank page before redirect
+      // prevents iOS swipe-back snapshot
+      setRedirecting(true);
 
-      // Otherwise, assume successful session object
-      setSession(data);
-      localStorage.setItem("session", JSON.stringify(data));
-
-      setTimeout(() => {
-        router.push("/dispatch");
-      }, 500);
+      // Save the sign-in; the session provider then routes to / (or /reset)
+      signIn(data);
 
     } catch (err) {
-      console.error("Login error:", err);
-      setErrorMessage("An unexpected error occurred. Please try again.");
+      console.error("Login error:", err?.message);
+
+      setErrorMessage(
+        "An unexpected error occurred. Please try again."
+      );
+
     } finally {
       setLoading(false);
     }
   };
 
+  // -----------------------------------
+  // Redirecting Screen
+  // Prevents login snapshot during
+  // iOS swipe-back navigation
+  // -----------------------------------
+  if (redirecting) {
+    return (
+      <div className="w-screen h-screen bg-white flex items-center justify-center">
+        <Loader2 className="w-8 h-8 animate-spin text-slate-500" />
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50 px-4">
-      <div className="w-full max-w-sm bg-white shadow-md rounded-xl p-6 border border-gray-200">
+    <div className="absolute inset-0 min-h-screen flex items-center justify-center bg-gray-50 px-4 w-full">
+      <div className="w-full max-w-xxl bg-white shadow-md rounded-xl p-6 border border-gray-200">
+
         <h1 className="text-center text-xl font-semibold text-gray-800 mb-4">
           Welcome Back
         </h1>
+
         <p className="text-center text-sm text-gray-500 mb-6">
           Please sign in to continue
         </p>
 
-        <form onSubmit={handleLogin} className="space-y-4">
+        <form
+          onSubmit={handleLogin}
+          className="space-y-4"
+        >
+
           <div>
-            <label htmlFor="email" className="block text-sm font-medium text-gray-700 mb-1">
+            <label
+              htmlFor="username"
+              className="block text-sm font-medium text-gray-700 mb-1"
+            >
               Email
             </label>
+
             <input
               type="email"
               name="username"
@@ -78,9 +120,13 @@ export default function Home() {
           </div>
 
           <div>
-            <label htmlFor="password" className="block text-sm font-medium text-gray-700 mb-1">
+            <label
+              htmlFor="password"
+              className="block text-sm font-medium text-gray-700 mb-1"
+            >
               Password
             </label>
+
             <input
               type="password"
               name="password"
@@ -93,15 +139,25 @@ export default function Home() {
             />
           </div>
 
+          {notice && !errorMessage && (
+            <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-sm text-amber-800">
+              {notice} Changes saved on this phone will upload after you sign in.
+            </p>
+          )}
+
           {errorMessage && (
-            <p className="text-red-600 text-sm">{errorMessage}</p>
+            <p className="text-red-600 text-sm">
+              {errorMessage}
+            </p>
           )}
 
           <button
             type="submit"
             disabled={loading}
-            className={`w-full flex justify-center items-center gap-2 bg-blue-600 text-white rounded-lg py-2 font-medium transition ${
-              loading ? "opacity-75 cursor-not-allowed" : "hover:bg-blue-700"
+            className={`w-full flex justify-center items-center gap-2 bg-slate-600 text-white rounded-lg py-2 font-medium transition ${
+              loading
+                ? "opacity-75 cursor-not-allowed"
+                : "hover:bg-blue-700"
             }`}
           >
             {loading ? (
@@ -120,5 +176,5 @@ export default function Home() {
         </p>
       </div>
     </div>
-  ); 
+  );
 }

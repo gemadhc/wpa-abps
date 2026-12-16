@@ -1,250 +1,81 @@
 'use client';
-import { useState, useEffect } from 'react';
-import { ChevronDown, ChevronUp, CheckCircle2, X } from 'lucide-react';
-import { Dialog } from '@headlessui/react';
-import Details from './Details';
-import Assemblies from './Assemblies';
-import Invoice from './Invoice';
-import { requestServices, completeStop} from "../actions/stop";
-import { requestBilling, requestInvoice, requestItems } from "../actions/invoice";
+import { CheckCircle2, Clock, Wrench, ChevronRight } from 'lucide-react';
+import { timeWindow, titleCase } from '@/lib/format';
 
-export default function StopCard({ stopID, item, reloadList}) {
-  const [expanded, setExpanded] = useState(false);
-  const [activeTab, setActiveTab] = useState('Details');
-  const [completed, setCompleted] = useState(false);
-  const [openConfirmDialog, setOpenConfirmDialog] = useState(false);
-  const [confirmed, setConfirmed] = useState(false);
-  const [isTimed, setIsTimed] = useState(false);
-  const [isSpecificTime, setIsSpecificTime] = useState(false);
-  const [myBilling, setMyBilling] = useState(null);
-  const [myInvoice, setMyInvoice] = useState(null);
-  const [myLines, setMyLines] = useState([]);
-  const [services, setServices] = useState([]);
-  const [loading, setLoading] = useState(false)
+type Props = {
+  stopID: string | number
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- stop rows come untyped from the API / IndexedDB
+  item: any
+  onSelectStop: (id: string | number) => void
+  /** position in today's driving order (not shown for completed stops) */
+  order?: number
+  /** assemblies at this stop, when known (saved on the phone) */
+  assemblyCount?: number
+}
 
-  useEffect(()=>{
-  }, [myInvoice])
-
-  const formatTime = (time) => {
-    if (!time) return "";
-    const [hour, minute] = time.split(':').map(Number);
-    const ampm = hour >= 12 ? 'PM' : 'AM';
-    const displayHour = hour % 12 || 12;
-    return `${displayHour}:${minute.toString().padStart(2, '0')} ${ampm}`;
-  };
-
-  useEffect(() => {
-    if (item) {
-      if (item.startTime === "08:00" && item.endTime === "16:00") {
-        setIsTimed(false);
-      } else {
-        setIsTimed(true);
-        setIsSpecificTime(item.startTime === item.endTime);
-      }
-    }
-  }, [item]);
-
-  const tabs = [
-    { name: 'Details', content: 
-      <Details 
-        item={item} 
-      /> },
-    { name: 'Assemblies', content: 
-      <Assemblies 
-        list={services}  
-        reloadServices = { ()=> requestServices(item.stopID).then(setServices) } 
-        stopID = {stopID} 
-        addressID = {item.addressID}
-      /> 
-    },
-    { name: 'Invoice', content: 
-      <Invoice 
-        items={myLines} 
-        billing={myBilling} 
-        invoice={myInvoice} 
-        reload = { 
-          () => {
-            requestInvoice(item.invoiceID).then(setMyInvoice);
-            requestItems(item.invoiceID).then(setMyLines)
-          }}
-        address = { item }
-      /> 
-    },
-  ];
-
-  const handleCompleteStop = () => setOpenConfirmDialog(true);
-
-  const handleConfirmCompletion = () => {
-    if (!confirmed) {
-     
-      return;
-    }
-    completeStop(item.stopID).then((data, err) =>{
-      reloadList()
-      setCompleted(true);
-      setOpenConfirmDialog(false);
-    })
-    
-  };
-
-  useEffect(() => {
-    if (expanded) {
-      requestBilling(item.invoiceID).then(setMyBilling);
-      requestInvoice(item.invoiceID).then(setMyInvoice);
-      requestItems(item.invoiceID).then(setMyLines);
-      requestServices(item.stopID).then(setServices);
-    }
-
-  }, [expanded]);
-
-  const headerBg =
-    item.status === 'COMPLETED'
-      ? 'bg-green-100 border-green-300'
-      : 'bg-gray-50 border-gray-200';
+export default function StopCard({ stopID, item, onSelectStop, order, assemblyCount }: Props) {
+  const completed = item.status?.toUpperCase() === 'COMPLETED';
+  const timeText = timeWindow(item);
+  const address = [titleCase(item?.street), [titleCase(item?.city), item?.state, item?.zipcode].filter(Boolean).join(' ')]
+    .filter(Boolean)
+    .join(', ');
 
   return (
-    <div className="bg-white rounded-2xl shadow-md border border-gray-200 overflow-hidden transition-all hover:shadow-lg max-w-xl mx-auto">
-      {/* Header */}
-      <div className={`flex flex-col sm:flex-row justify-between items-start sm:items-center p-4 ${headerBg} border-b gap-2`}>
-        <div className="flex-1">
-          <div className="text-sm text-gray-600 font-medium mb-1">
-            {isTimed ? (
-              <span className="text-red-500 font-bold">
-                {isSpecificTime ? (
-                  <>{formatTime(item.startTime)} • </>
-                ) : (
-                  <>
-                    {formatTime(item.startTime)} - {formatTime(item.endTime)} •{' '}
-                  </>
-                )}
+    <button
+      type="button"
+      onClick={() => onSelectStop(stopID)}
+      className={`block w-full overflow-hidden rounded-2xl border bg-white text-left shadow-sm transition active:scale-[0.99] ${
+        completed ? 'border-green-300 border-l-8 border-l-green-600' : 'border-slate-200'
+      }`}
+      style={{ viewTransitionName: `stop-${stopID}` }}
+      aria-label={`${item.location_name || 'Stop'}${completed ? ', completed' : ''}${timeText ? `, ${timeText}` : ''}`}
+    >
+      <div className="flex items-start gap-3 p-4">
+        {/* order / done */}
+        <div className="flex w-9 shrink-0 justify-center pt-0.5">
+          {completed ? (
+            <CheckCircle2 className="h-8 w-8 text-green-600" aria-hidden />
+          ) : order ? (
+            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-800 text-sm font-bold text-white" aria-hidden>
+              {order}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <div className="mb-1 flex flex-wrap items-center gap-1.5">
+            {timeText && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-sm font-semibold text-amber-900">
+                <Clock className="h-3.5 w-3.5" aria-hidden /> {timeText}
               </span>
+            )}
+            {completed ? (
+              <span className="rounded-full bg-green-100 px-2 py-0.5 text-sm font-semibold text-green-800">Done</span>
+            ) : item.status && item.status.toUpperCase() !== 'SCHEDULED' ? (
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-sm text-slate-700">{titleCase(item.status)}</span>
             ) : null}
-            {item.status} • {item.isRouted ? <> ROUTED </> : <> NOT ROUTED</>}
           </div>
-          <div className="text-base font-semibold text-gray-800">
-            {item.location_name}
-          </div>
-          <div className="text-sm text-gray-500">
-            {item.street}, {item.city}, {item.state} {item.zipcode}
-          </div>
-          <div className="text-sm text-gray-600 mt-2 italic">
-            {(item.comment || "").length > 90
-              ? `${item.comment.slice(0, 90)}…`
-            : item.comment}
-          </div>
-          <div className="text-xs text-gray-400 mt-1">
-            Scheduled by:{' '}
-            <span className="font-medium text-gray-700">{item.tester_name}</span>
+
+          <p className="text-base font-semibold text-slate-900">{item.location_name}</p>
+          <p className="text-sm text-slate-600">{address}</p>
+
+          {item.comment && (
+            <p className="mt-1 line-clamp-2 text-sm italic text-slate-700">{item.comment}</p>
+          )}
+
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-600">
+            {assemblyCount != null && (
+              <span className="inline-flex items-center gap-1">
+                <Wrench className="h-4 w-4" aria-hidden />
+                {assemblyCount} {assemblyCount === 1 ? 'assembly' : 'assemblies'}
+              </span>
+            )}
+            {item.tester_name && <span>Scheduled by {item.tester_name}</span>}
           </div>
         </div>
 
-        {/* Header Buttons */}
-        <div className="flex gap-2 flex-wrap sm:flex-col sm:items-end">
-          <button
-            onClick={() => setExpanded(!expanded)}
-            className="text-gray-500 hover:text-gray-800 transition p-2 rounded-lg"
-            aria-label="Toggle details"
-          >
-            {expanded ? <ChevronUp size={22} /> : <ChevronDown size={22} />}
-          </button>
-        </div>
+        <ChevronRight className="mt-2 h-5 w-5 shrink-0 text-slate-400" aria-hidden />
       </div>
-
-      {/* Accordion / Tabs */}
-      <div
-        className={`transition-all duration-300 ease-in-out ${
-          expanded ? 'max-h-[2000px] opacity-100' : 'max-h-0 opacity-0'
-        } overflow-hidden`}
-      >
-        <div className="p-4 bg-white border border-gray-300 rounded shadow flex flex-col gap-4">
-          {/* Tabs */}
-          <div className="flex flex-wrap gap-0 mb-3 pb-2">
-            {tabs.map((tab) => (
-              <button
-                key={tab.name}
-                onClick={() => setActiveTab(tab.name)}
-                className={`px-3 py-2 rounded text-sm font-medium transition ${
-                  activeTab === tab.name
-                    ? 'bg-slate-300 text-slate-700'
-                    : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                }`}
-              >
-                {tab.name}
-              </button>
-            ))}
-          </div>
-
-          {/* Active Tab Content */}
-          <div className="text-gray-700 text-sm max-w-full  max-h-100 overflow-scroll pb-10">
-             {tabs.find((tab) => tab.name === activeTab)?.content}
-          </div>
-
-          {/* Complete Stop Button */}
-          <button
-            onClick={handleCompleteStop}
-            disabled={completed}
-            className={`sticky bottom-0 flex items-center justify-center gap-2 w-full px-4 py-3 text-sm rounded-lg transition ${
-              completed
-                ? 'bg-green-100 text-green-700 cursor-not-allowed'
-                : 'bg-green-800 text-white hover:bg-green-900'
-            } mt-4`}
-          >
-            <CheckCircle2 className="w-5 h-5" />
-            {completed ? 'Completed' : 'Complete Stop'}
-          </button>
-        </div>
-      </div>
-
-      {/* Confirmation Dialog */}
-      <Dialog
-        open={openConfirmDialog}
-        onClose={() => setOpenConfirmDialog(false)}
-        className="relative z-50"
-      >
-        <div className="fixed inset-0 bg-black/30" aria-hidden="true" />
-        <div className="fixed inset-0 flex items-center justify-center p-4">
-          <Dialog.Panel className="bg-white rounded-2xl shadow-xl w-full max-w-sm p-6">
-            <div className="flex items-center justify-between mb-3">
-              <Dialog.Title className="text-lg font-semibold text-gray-800">
-                Confirm Stop Completion
-              </Dialog.Title>
-              <button
-                onClick={() => setOpenConfirmDialog(false)}
-                className="p-1 rounded-full hover:bg-gray-100"
-              >
-                <X className="w-5 h-5 text-gray-500" />
-              </button>
-            </div>
-
-            <div className="flex items-start gap-2 mb-4">
-              <input
-                type="checkbox"
-                checked={confirmed}
-                onChange={() => setConfirmed(!confirmed)}
-                className="mt-1 w-4 h-4 accent-blue-600"
-              />
-              <label className="text-gray-700 text-sm">
-                I reviewed the invoice and it reflects the services performed.
-              </label>
-            </div>
-
-            <div className="flex justify-end gap-3">
-              <button
-                onClick={() => setOpenConfirmDialog(false)}
-                className="px-4 py-2 text-sm text-gray-800 border border-gray-300 bg-gray-100 hover:bg-gray-200 rounded-lg"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleConfirmCompletion}
-                className="px-4 py-2 text-sm bg-blue-600 text-white hover:bg-blue-700 rounded-lg"
-              >
-                Complete Stop
-              </button>
-            </div>
-          </Dialog.Panel>
-        </div>
-      </Dialog>
-    </div>
+    </button>
   );
 }

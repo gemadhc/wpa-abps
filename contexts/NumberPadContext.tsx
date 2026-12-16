@@ -1,18 +1,34 @@
 'use client';
-import { createContext, useContext, useState, useEffect } from "react";
+import { createContext, useContext, useState } from "react";
+
+export const DEFAULT_MAX_LENGTH = 7; // a reading, e.g. "1234.56"
+
+// The on-screen number pad and the reading it is typing into.
+// A field calls setTarget(name, currentValue, label) when tapped; the pad docks
+// at the bottom of the report and writes back through fieldValue.
 
 export type NumberPadContextType = {
   targetName: string | null;
+  targetLabel: string;
+  /** keep leading zeros (e.g. DMR "007"); readings normally drop them */
+  leadingZeros: boolean;
+  /** most characters the pad will type into this field */
+  maxLength: number;
   fieldValue: string;
-  setTarget: (name: string, value: string) => void;
+  setTarget: (name: string, value?: string, label?: string, opts?: { leadingZeros?: boolean; maxLength?: number }) => void;
   updateValue: (value: string) => void;
+  clearTarget: () => void;
 };
 
 export const NumberPadContext = createContext<NumberPadContextType>({
   targetName: null,
+  targetLabel: "",
+  leadingZeros: false,
+  maxLength: DEFAULT_MAX_LENGTH,
   fieldValue: "",
   setTarget: () => {},
   updateValue: () => {},
+  clearTarget: () => {},
 });
 
 export function useNumberPad() {
@@ -21,32 +37,30 @@ export function useNumberPad() {
 
 export function NumberPadProvider({ children }: { children: React.ReactNode }) {
   const [targetName, setTargetName] = useState<string | null>(null);
+  const [targetLabel, setTargetLabel] = useState("");
+  const [leadingZeros, setLeadingZeros] = useState(false);
+  const [maxLength, setMaxLength] = useState(DEFAULT_MAX_LENGTH);
   const [fieldValue, setFieldValue] = useState("");
 
-  useEffect(()=>{
-    console.log("This is the target name: ", targetName, fieldValue)
-  }, [targetName])
-
-  const setTarget = (name: string, value: string) => {
-    console.log("name and value in context: ", name, value)
+  const setTarget = (name: string, value = "", label = "", opts: { leadingZeros?: boolean; maxLength?: number } = {}) => {
     setTargetName(name);
-    setFieldValue(value || "");
+    setTargetLabel(label || name);
+    setLeadingZeros(!!opts.leadingZeros);
+    setMaxLength(opts.maxLength || DEFAULT_MAX_LENGTH);
+    // keep the reading that's there - the pad edits it, it doesn't wipe it
+    setFieldValue(value === null || value === undefined ? "" : String(value));
   };
 
-  const updateValue = (value: string) => {
-    console.log("Got this value from number pad: ", value)
-    setFieldValue(value);
+  const clearTarget = () => {
+    setTargetName(null);
+    setTargetLabel("");
+    setLeadingZeros(false);
+    setMaxLength(DEFAULT_MAX_LENGTH);
+    setFieldValue("");
   };
 
   return (
-    <NumberPadContext.Provider
-      value={{
-        targetName,
-        fieldValue,
-        setTarget,
-        updateValue,
-      }}
-    >
+    <NumberPadContext.Provider value={{ targetName, targetLabel, leadingZeros, maxLength, fieldValue, setTarget, updateValue: setFieldValue, clearTarget }}>
       {children}
     </NumberPadContext.Provider>
   );

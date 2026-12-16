@@ -20,6 +20,7 @@ export default function InitialDC() {
       <h3>Check #1</h3>
       <InputWithLabel
         labelName="RPA1_psid"
+        heading="Initial Check #1"
         labelGreater="Tight"
         labelLess="Leaked"
         breakpoint={1.0}
@@ -29,6 +30,7 @@ export default function InitialDC() {
       <h3>Check #2</h3>
       <InputWithLabel
         labelName="RPA2_psid"
+        heading="Initial Check #2"
         labelGreater="Tight"
         labelLess="Leaked"
         breakpoint={1.0}

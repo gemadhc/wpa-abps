@@ -1,14 +1,10 @@
-import AssemblyForm  from "../forms/Assembly"
+import AssemblyForm from "../forms/Assembly"
 
-export default function Assembly({device, onAssemblyChange}){
-	return(
-		<div>
-
-			<AssemblyForm 	
-				device = {device}
-				onAssemblyChange= {(updated)=> onAssemblyChange(updated)}
-			/>
-			<div></div>
+// Device tab of the test report.
+export default function Assembly() {
+	return (
+		<div className="w-full">
+			<AssemblyForm />
 		</div>
 	)
 }

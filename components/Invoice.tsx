@@ -1,222 +1,230 @@
 'use client';
 
-import { useState, useEffect} from 'react';
-import { Dialog, Menu, Transition } from '@headlessui/react';
-import { Fragment } from 'react';
-import {
-  X,
-  DollarSign,
-  Ban,
-  RotateCcw,
-  Pencil,
-  MoreVertical,
-} from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { Dialog } from '@headlessui/react';
+import { X, RotateCcw, Ban, DollarSign } from 'lucide-react';
+
 import LineItems from './LineItems';
-import PaymentApp from './PaymentApp';
-import {updateStatus, requestQuickbooksID} from "../actions/invoice"
+import PaymentApp, { PaymentLock } from './PaymentApp';
+import { Button, ConfirmDialog, IconButton } from './ui';
+import { updateInvoiceStatus } from "../lib/invoice_db";
+import { syncInvoices } from "../lib/sync";
+import { requestQuickbooksID } from "../actions/invoice";
+import { getMeta, setMeta } from "../lib/db";
+import { reportError } from "../lib/api";
+import { toast } from "../lib/toast";
+import { money } from "../lib/format";
 
+const STATUS_STYLES: Record<string, string> = {
+  PAID: "bg-green-100 text-green-800",
+  VOID: "bg-red-100 text-red-800",
+  VOIDED: "bg-red-100 text-red-800",
+  SCHEDULED: "bg-slate-100 text-slate-800",
+};
 
-export default function Invoice({ items = [], billing, invoice, reload, address}) {
-  const [isVoided, setIsVoided] = useState(false);
+export default function Invoice({
+  items = [],
+  billing,
+  invoice,
+  reload,
+  address,
+  reloadItems,
+  loadingItems = true
+}) {
+  const [statusLoading, setStatusLoading] = useState(false);
   const [openPaymentDialog, setOpenPaymentDialog] = useState(false);
-  const total = items.reduce( (sum, itm) => sum + itm.quantity * itm.unitPriceDefined, 0 )
-  const [mycustomer, setMyCustomer] = useState(null)
-  useEffect(()=>{
-    console.log("Invoice: ", invoice)
-    if(invoice){
-      setIsVoided( invoice.status == "VOID" || invoice.status == "VOIDED" )
-    }else{
-      setIsVoided(false)
-    }
-  }, [invoice])
+  const [confirmVoid, setConfirmVoid] = useState(false);
+  const [mycustomer, setMyCustomer] = useState(null);
+  const [paymentLock, setPaymentLock] = useState<PaymentLock>(null);
+  const [confirmClosePayment, setConfirmClosePayment] = useState(false);
 
-  useEffect(()=>{
-    if(invoice.customerID){
-     requestQuickbooksID(invoice.customerID).then((data, err) => {
-       console.log("Thisis the QQQQ: ", data)
-       if(data.Customer[0].quickbooksID){
-        setMyCustomer(data.Customer[0].quickbooksID)
-       }
-     })
-    }
-  }, [invoice])
+  const closePayment = () => { setOpenPaymentDialog(false); setPaymentLock(null); };
+  // X button, tapping outside, Escape: never mid-charge; ask first if a charge is unconfirmed
+  const requestClosePayment = () => {
+    if (paymentLock === 'processing') return;
+    if (paymentLock === 'unconfirmed') return setConfirmClosePayment(true);
+    closePayment();
+  };
 
-  // Handlers
-  const handleToggleVoid = () => {
-    if(invoice.status == "VOID" || invoice.status == "VOIDED"){
-      updateStatus(invoice.id, "Scheduled").then((data, err) =>{
-        reload()
-      })
-    }else{
-      updateStatus(invoice.id, "VOID").then((data, err) =>{
-        reload()
-      })
+  const isVoided = ["VOID", "VOIDED"].includes(String(invoice?.status || '').toUpperCase());
+  const isPaid = String(invoice?.status || '').toUpperCase() === 'PAID';
+
+  const total = items.reduce((sum, itm) => {
+    if (itm.action === "REMOVE") return sum;
+    return sum + itm.quantity * itm.unitPriceDefined;
+  }, 0);
+
+  // The customer's QuickBooks id enables payments. It's saved on the phone
+  // (also by the day download), so cash/check can be taken offline.
+  useEffect(() => {
+    if (!invoice?.customerID) return;
+    const key = `qbCustomer:${invoice.customerID}`;
+    getMeta(key).then((saved) => { if (saved) setMyCustomer(saved); }).catch(() => {});
+    if (!navigator.onLine) return;
+    requestQuickbooksID(invoice.customerID).then((data) => {
+      const id = data?.Customer?.[0]?.quickbooksID;
+      if (id) {
+        setMyCustomer(id);
+        setMeta(key, id).catch(() => {});
+      }
+    }).catch(() => {});
+  }, [invoice]);
+
+  // ---------------- ACTIONS ----------------
+  const setStatus = async (status: string) => {
+    setStatusLoading(true);
+    try {
+      await updateInvoiceStatus(invoice.id, status);
+      toast(status === 'VOID' ? 'Invoice voided' : 'Invoice restored');
+      syncInvoices().catch(() => {});
+      await reload();
+    } catch (err) {
+      reportError(err, "Couldn't change the invoice status. Try again.");
+    } finally {
+      setStatusLoading(false);
+      setConfirmVoid(false);
     }
   };
 
-  const handleOpenPayment = () => setOpenPaymentDialog(true);
-  const handleClosePayment = () => setOpenPaymentDialog(false);
-  const handleEditInvoice = () => {
-    console.log('Edit invoice clicked');
-  };
-
-  const statusText = invoice.status;
-  const statusColor = isVoided
-    ? 'bg-red-100 text-red-700'
-    : 'bg-green-100 text-green-700';
+  // Why payment isn't possible right now (null = it is). Cash/check work offline;
+  // the payment screen itself explains that cards need signal.
+  const paymentBlocked =
+    isPaid ? 'This invoice is already paid.'
+    : isVoided ? 'This invoice is void.'
+    : total <= 0 ? 'Add the work performed before taking payment.'
+    : !mycustomer ? "This customer isn't linked to QuickBooks yet. Ask the office to link them, then reopen the stop with signal."
+    : null;
 
   return (
-    <div className="bg-white shadow-sm rounded-2xl p-4 sm:p-6 space-y-5">
-      {/* Header Section */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b pb-3 gap-3">
-        {/* Left: Invoice Number + Status */}
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <h2 className="text-base sm:text-lg font-semibold text-gray-800">
-            #{invoice.id}
-          </h2>
-          <span
-            className={`text-xs font-medium px-2 py-1 rounded ${statusColor}`}
-          >
-            {statusText}
-          </span>
-           <Menu as="div" className="relative inline-block text-left">
-          <div>
-            <Menu.Button className="p-2 rounded-lg text-gray-600 hover:bg-gray-100 transition-colors">
-              <MoreVertical className="w-5 h-5" />
-            </Menu.Button>
-          </div>
-
-          <Transition
-            as={Fragment}
-            enter="transition ease-out duration-100"
-            enterFrom="transform opacity-0 scale-95"
-            enterTo="transform opacity-100 scale-100"
-            leave="transition ease-in duration-75"
-            leaveFrom="transform opacity-100 scale-100"
-            leaveTo="transform opacity-0 scale-95"
-          >
-            <Menu.Items className="absolute right-0 mt-2 w-44 origin-top-right bg-white border border-gray-100 divide-y divide-gray-100 rounded-lg shadow-lg focus:outline-none z-50">
-              <div className="py-1">
-                {/* Take Payment */}
-                {
-                  mycustomer ? 
-                     <Menu.Item>
-                      {({ active }) => (
-                        <button
-                          onClick={handleOpenPayment}
-                          className={`${
-                            active ? 'bg-gray-50 text-green-600' : 'text-gray-700'
-                          } flex items-center w-full px-3 py-2 text-sm gap-2`}
-                        >
-                          <DollarSign className="w-4 h-4" />
-                          Take Payment
-                        </button>
-                      )}
-                    </Menu.Item>
-                  : 
-                    <> </>
-                }
-               
-
-                {/* Void / Unvoid */}
-                <Menu.Item>
-                  {({ active }) => (
-                    <button
-                      onClick={handleToggleVoid}
-                      className={`${
-                        active
-                          ? isVoided
-                            ? 'bg-gray-50 text-green-600'
-                            : 'bg-gray-50 text-red-600'
-                          : 'text-gray-700'
-                      } flex items-center w-full px-3 py-2 text-sm gap-2`}
-                    >
-                      {isVoided ? (
-                        <>
-                          <RotateCcw className="w-4 h-4" />
-                          Unvoid Invoice
-                        </>
-                      ) : (
-                        <>
-                          <Ban className="w-4 h-4" />
-                          Void Invoice
-                        </>
-                      )}
-                    </button>
-                  )}
-                </Menu.Item>
-              </div>
-            </Menu.Items>
-          </Transition>
-        </Menu>
-        </div>
-
-        {/* Right: Ellipsis Menu */}
-       
+    <div className="space-y-3 text-slate-900">
+      {/* HEADER */}
+      <div className="flex items-center justify-between rounded-2xl bg-white px-4 py-3">
+        <p className="text-lg font-semibold">Invoice #{invoice.id}</p>
+        <span className={`rounded-full px-3 py-1 text-sm font-bold ${STATUS_STYLES[String(invoice.status).toUpperCase()] || "bg-slate-100 text-slate-800"}`}>
+          {statusLoading ? "Updating…" : invoice.status}
+        </span>
       </div>
 
-      {/* Billing Address */}
-      <div className="bg-gray-50 border rounded-xl p-4 text-sm">
-        <h3 className="font-medium text-gray-700 mb-1">Billing Address</h3>
+      {/* PAYMENT */}
+      <div className="rounded-2xl bg-white p-4">
+        <div className="mb-3 flex items-baseline justify-between">
+          <span className="text-base font-semibold">Total</span>
+          <span className="text-2xl font-bold">{money(total)}</span>
+        </div>
+        <Button
+          variant="success"
+          size="lg"
+          block
+          disabled={!!paymentBlocked}
+          onClick={() => setOpenPaymentDialog(true)}
+        >
+          <DollarSign className="h-5 w-5" aria-hidden /> Take payment
+        </Button>
+        {paymentBlocked && <p className="mt-2 text-sm text-slate-700">{paymentBlocked}</p>}
+      </div>
+
+      {/* BILLING */}
+      <div className="rounded-2xl bg-white px-4 py-3 text-sm">
+        <p className="mb-1 text-base font-semibold">Billing to</p>
         {billing ? (
-          <p className="text-gray-600 leading-relaxed">
-            {billing.name}
-            <br />
-            {billing.street} <br />
-            {billing.city}, {billing.state} {billing.zipcode} <br />
-            {billing.phone} <br />
+          <p className="leading-relaxed text-slate-700">
+            {billing.name}<br />
+            {billing.street}<br />
+            {billing.city}, {billing.state} {billing.zipcode}<br />
+            {billing.phone}<br />
             {billing.email}
           </p>
         ) : (
-          <>No billing info available</>
+          <p className="text-slate-600">No billing info</p>
         )}
       </div>
 
-      {/* Line Items */}
-      <LineItems 
-        items={items} 
-        invoiceID = { invoice.id }
-        reloadItems = { reload }
-    
-      />
+      {/* LINE ITEMS */}
+      <div className="rounded-2xl bg-white px-4 py-3">
+        <p className="mb-2 text-base font-semibold">Work performed</p>
+        <LineItems
+          items={items}
+          invoiceID={invoice.id}
+          reloadItems={reloadItems}
+        />
+      </div>
 
-      {/* Payment Dialog */}
+      {/* VOID / RESTORE (rare, kept below the work) */}
+      {!isPaid && (
+        isVoided ? (
+          <Button variant="secondary" block loading={statusLoading} onClick={() => setStatus('Scheduled')}>
+            <RotateCcw className="h-4 w-4" aria-hidden /> Restore invoice
+          </Button>
+        ) : (
+          <Button variant="secondary" block className="!text-red-700" onClick={() => setConfirmVoid(true)}>
+            <Ban className="h-4 w-4" aria-hidden /> Void invoice
+          </Button>
+        )
+      )}
+
+      <ConfirmDialog
+        open={confirmVoid}
+        title="Void this invoice?"
+        tone="danger"
+        confirmLabel="Void invoice"
+        busy={statusLoading}
+        onConfirm={() => setStatus('VOID')}
+        onCancel={() => setConfirmVoid(false)}
+      >
+        The customer won&apos;t be charged for invoice #{invoice.id}. You can restore it later.
+      </ConfirmDialog>
+
+      {/* PAYMENT DIALOG */}
       <Dialog
         open={openPaymentDialog}
-        onClose={handleClosePayment}
+        onClose={requestClosePayment}
         className="relative z-50"
       >
-        <div className="fixed inset-0 bg-black/30" aria-hidden="true" />
-        <div className="fixed inset-0 flex items-center justify-center p-2 sm:p-4">
-          <Dialog.Panel className="bg-white rounded-2xl shadow-xl w-full max-w-sm sm:max-w-md p-4 sm:p-6">
-            <div className="flex items-center justify-between mb-3">
-              <Dialog.Title className="text-base sm:text-lg font-semibold text-gray-800">
-                
-              </Dialog.Title>
-              <button
-                onClick={handleClosePayment}
-                className="p-1 rounded-full hover:bg-gray-100"
+        <div className="fixed inset-0 bg-black/30" aria-hidden />
+
+        <div className="fixed inset-0 flex items-center justify-center sm:p-4 text-black">
+          <Dialog.Panel className="flex h-[100dvh] w-full flex-col overflow-y-auto bg-white sm:h-auto sm:max-h-[90dvh] sm:max-w-md sm:rounded-2xl">
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-4 pt-safe">
+              <Dialog.Title className="py-3 text-lg font-semibold">Take payment</Dialog.Title>
+              <IconButton
+                label={paymentLock === 'processing' ? "Can't close while the card is being charged" : 'Close payment'}
+                onClick={requestClosePayment}
+                disabled={paymentLock === 'processing'}
               >
-                <X className="w-5 h-5 text-gray-500" />
-              </button>
+                <X className="h-6 w-6" />
+              </IconButton>
             </div>
 
-          
-            <PaymentApp 
-              amount = {total}
-              invoiceID = {invoice.id}
-              lineItems = {items}
-              billing = {billing} 
-              address = {address}
-              invoice = {invoice}
-              customer = {mycustomer}
-              reload = { ()=> reload() }
-              closeMe = { ()=> handleClosePayment() }
+            <PaymentApp
+              amount={total}
+              invoiceID={invoice.id}
+              lineItems={items}
+              billing={billing}
+              address={address}
+              invoice={invoice}
+              customer={mycustomer}
+              reload={() => reload()}
+              closeMe={closePayment}
+              onLockChange={setPaymentLock}
             />
-            
           </Dialog.Panel>
         </div>
       </Dialog>
+
+      {/* closing with a card charge that isn't confirmed would forget it */}
+      <ConfirmDialog
+        open={confirmClosePayment}
+        title="Close with an unconfirmed charge?"
+        tone="danger"
+        confirmLabel="Close anyway"
+        cancelLabel="Stay and finish the payment"
+        onConfirm={() => { setConfirmClosePayment(false); closePayment(); }}
+        onCancel={() => setConfirmClosePayment(false)}
+      >
+        The card may already have been charged for invoice #{invoice.id}. Stay and tap
+        <strong> “Check payment”</strong> (or follow the instructions on screen) so the card isn&apos;t
+        charged twice. If you close, call the office before taking payment again.
+      </ConfirmDialog>
     </div>
   );
 }
